@@ -2,7 +2,6 @@ import {
   ArrowUpRight,
   Bell,
   BellOff,
-  MessageSquarePlus,
   Pencil,
   Plus,
   Trash2,
@@ -10,7 +9,7 @@ import {
 import type { Account } from "../types";
 import { cn } from "../lib/utils";
 import { Avatar } from "../components/Avatar";
-import { IconButton, Kbd, Pill, Toggle } from "../components/ui";
+import { IconButton, Pill, Toggle } from "../components/ui";
 import { Button } from "../components/primitives/button";
 
 type OverviewViewProps = {
@@ -21,8 +20,6 @@ type OverviewViewProps = {
   onToggleDnd: (account: Account) => void;
   onToggleEnabled: (account: Account) => void;
   onAdd: () => void;
-  onCompose: () => void;
-  canCompose: boolean;
 };
 
 export function OverviewView({
@@ -33,8 +30,6 @@ export function OverviewView({
   onToggleDnd,
   onToggleEnabled,
   onAdd,
-  onCompose,
-  canCompose,
 }: OverviewViewProps) {
   const enabledCount = accounts.filter((account) => account.enabled).length;
 

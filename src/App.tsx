@@ -638,8 +638,6 @@ export default function App() {
               void quickUpdate(account, { enabled: !account.enabled })
             }
             onAdd={() => setDialog({ type: "add" })}
-            onCompose={openCompose}
-            canCompose={composeAccount !== null}
           />
         )}
         {view === "settings" && (

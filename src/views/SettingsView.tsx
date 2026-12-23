@@ -239,9 +239,6 @@ export function SettingsView({
   }, [codeTab]);
 
   const head = SECTION_HEAD[section];
-  const savedCode =
-    section === "custom" ? str(codeTab === "css" ? "custom.css" : "custom.js") : "";
-  const codeDirty = section === "custom" && codeDraft !== savedCode;
 
   function resetAppearanceDefaults() {
     onChange("appearance.theme", DEFAULT_SETTINGS["appearance.theme"]);
