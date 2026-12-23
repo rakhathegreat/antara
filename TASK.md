@@ -1,3 +1,57 @@
-### Need  to be fixed
+# Antara — Task List Menuju Rilis
 
-- Fitur call dan video call belum berfungsi
+Status saat ini: **alpha / closed beta** — belum layak rilis publik stabil.
+
+## P0 — Blocker rilis publik
+
+### Fitur & kejujuran UI
+- [x] Investigasi fitur call dan video call: WebKitGTK distro (termasuk 2.52.6 di sistem ini) dikompilasi tanpa WebRTC sehingga `RTCPeerConnection` undefined dan tidak dapat diperbaiki dari sisi aplikasi. `enable-media-stream`, `enable-webrtc`, serta izin khusus origin `web.whatsapp.com` sudah diaktifkan untuk capture media.
+- [x] Dokumentasikan batasan call/video call di README dan release notes (`CHANGELOG.md`).
+- [ ] Audit semua key di `DEFAULT_SETTINGS` terhadap pemakaian di backend Rust.
+- [ ] Implementasikan atau nonaktifkan/tandai "belum tersedia" untuk setelan yang saat ini tidak berefek:
+  - [ ] `downloads.mode` ("Ask every time") — saat ini selalu auto-save.
+  - [ ] `downloads.rememberSaveAsDirectory`.
+  - [ ] `spellcheck.enabled` dan `spellcheck.language`.
+  - [ ] `performance.persistentCookies`.
+  - [ ] `privacy.strictProxy` dan `privacy.webrtcShield`.
+- [ ] Implementasikan shortcut `Ctrl+Shift+H` (hide to tray) atau hapus dari daftar Shortcuts.
+- [ ] Hapus klaim cek update di halaman About atau implementasikan update checker (UPD-01/UPD-02).
+
+### Stabilitas
+- [ ] Tambahkan `tauri-plugin-single-instance`; instance kedua fokus ke window yang sudah berjalan.
+- [ ] Uji menjalankan aplikasi dua kali: tidak boleh membuka `accounts.db`/profil webview yang sama.
+
+### Packaging & rilis
+- [ ] Build dan uji paket `.deb`, `.rpm`, `.AppImage` di sistem bersih.
+- [ ] Periksa `bundle.linux.deb.depends: []` di `tauri.conf.json`; pastikan dependensi webkit2gtk/gtk tetap terdeklarasi (cek dengan `dpkg -I`).
+- [ ] Tambahkan paket Flatpak (`com.antara.app`) atau keluarkan dari lingkup rilis.
+- [ ] Tambahkan file `LICENSE` (GPL-3.0-or-later).
+- [ ] Tambahkan `CHANGELOG.md`, tag semver, dan checksum/signing artefak.
+- [ ] Perbarui README (masih menyebut Tahap 0 / UI placeholder).
+
+### Keamanan
+- [ ] Pasang CSP ketat di `tauri.conf.json` (saat ini `csp: null`).
+- [ ] Batasi auto-grant kamera/mikrofon/display-capture ke origin WhatsApp utama atau minta izin eksplisit.
+- [ ] Batasi navigasi top-level `data:`/`blob:` di `is_allowed_whatsapp_url`.
+- [ ] Pastikan shell webview tidak bisa navigasi ke origin eksternal.
+- [ ] Tambahkan test keamanan untuk validasi URL dan permission.
+
+### Reliabilitas & diagnosa
+- [ ] Shutdown bersih saat tray Quit (tutup webview, hentikan download, flush SQLite; jangan langsung `exit(0)`).
+- [ ] Tambahkan log file lokal dengan rotasi; jangan rekam isi pesan (DGN-01).
+- [ ] Tangani panic/crash dengan log dan dialog ramah saat startup berikutnya (DGN-02).
+- [ ] Uji hapus akun saat webview masih aktif (race penghapusan direktori profil).
+
+## P1 — Wajib sebelum rilis stabil
+
+### CI & QA
+- [ ] Tambahkan GitHub Actions: `cargo fmt --check`, `cargo clippy`, `cargo test`, `tsc --noEmit`, `vite build`, build paket Linux.
+- [ ] Tambahkan smoke test Playwright untuk shell UI.
+- [ ] Uji asap manual di X11 dan Wayland (GNOME, KDE Plasma, XFCE, Cinnamon, sway/Hyprland).
+- [ ] Benchmark RAM dan ukuran paket sesuai target PRD.
+- [ ] Uji multi-akun terisolasi, proxy, notifikasi, download, dan tray di sesi grafis nyata.
+
+## P2 — Fitur PRD yang belum lengkap
+- [ ] Autostart saat login (STR-01).
+- [ ] i18n / pilihan bahasa antarmuka.
+- [ ] Kunci sesi persisten setelah restart.

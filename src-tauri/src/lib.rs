@@ -25,7 +25,39 @@ pub struct AppInfo {
     pub version: String,
     pub data_dir: String,
     pub schema_version: i64,
+    pub platform: String,
+    pub webview_engine: String,
 }
+
+fn app_platform_name() -> String {
+    if cfg!(target_os = "windows") {
+        "Windows".into()
+    } else if cfg!(target_os = "macos") {
+        "macOS".into()
+    } else if cfg!(target_os = "linux") {
+        "Linux".into()
+    } else {
+        std::env::consts::OS.to_string()
+    }
+}
+
+fn app_webview_engine_name() -> String {
+    if cfg!(target_os = "windows") {
+        "WebView2 (Chromium)".into()
+    } else if cfg!(target_os = "macos") {
+        "WKWebView".into()
+    } else if cfg!(target_os = "linux") {
+        "WebKitGTK (system)".into()
+    } else {
+        "System WebView".into()
+    }
+}
+
+/// WebView2 defaults match wry, plus autoplay so incoming call rings and
+/// notification tones can play without a fresh user gesture (mirrors the
+/// WebKitGTK `media_playback_requires_user_gesture(false)` setting).
+#[cfg(target_os = "windows")]
+pub(crate) const WINDOWS_WEBVIEW_BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required";
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -75,6 +107,8 @@ fn get_app_info(state: tauri::State<'_, AppState>) -> AppInfo {
         version: env!("CARGO_PKG_VERSION").into(),
         data_dir: state.data_dir.display().to_string(),
         schema_version,
+        platform: app_platform_name(),
+        webview_engine: app_webview_engine_name(),
     }
 }
 
@@ -186,8 +220,13 @@ pub fn run() {
             .map(|value| value != "0")
             .unwrap_or(false)
         {
-            let dir = Path::new("/tmp/opencode/antara-media");
-            let _ = std::fs::create_dir_all(dir);
+            let dir = if cfg!(target_os = "linux") {
+                Path::new("/tmp/opencode/antara-media").to_path_buf()
+            } else {
+                std::env::temp_dir().join("antara-media")
+            };
+            let _ = std::fs::create_dir_all(&dir);
+            #[cfg(target_os = "linux")]
             if std::env::var_os("GST_DEBUG").is_none() {
                 std::env::set_var("GST_DEBUG", "3,webkit*:5");
                 std::env::set_var("GST_DEBUG_NO_COLOR", "1");
@@ -228,10 +267,14 @@ pub fn run() {
                 .visible(!minimize_on_start)
                 .build()?;
 
+            let shell_builder = WebviewBuilder::new("shell", WebviewUrl::App("index.html".into()))
+                .devtools(false)
+                .auto_resize();
+            #[cfg(target_os = "windows")]
+            let shell_builder =
+                shell_builder.additional_browser_args(WINDOWS_WEBVIEW_BROWSER_ARGS);
             let shell = main_window.add_child(
-                WebviewBuilder::new("shell", WebviewUrl::App("index.html".into()))
-                    .devtools(false)
-                    .auto_resize(),
+                shell_builder,
                 LogicalPosition::new(0.0, 0.0),
                 LogicalSize::new(1100.0, 720.0),
             )?;

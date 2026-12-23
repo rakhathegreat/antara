@@ -219,7 +219,7 @@ export function WorkspaceView({
             <h1 className={STATE_TITLE}>Unable to reach WhatsApp Web</h1>
             <p className={STATE_TEXT}>
               Automatic reconnect runs every {retryIn} seconds. Other active accounts
-              remain unaffected in their isolated WebKitGTK profiles.
+              remain unaffected in their isolated webview profiles.
             </p>
           </div>
           <div className="flex items-center justify-start flex-wrap gap-2 max-w-full">
@@ -263,7 +263,7 @@ export function WorkspaceView({
           <div className={STATE_COPY}>
             <h1 className={STATE_TITLE}>{account.name} is locked</h1>
             <p className={STATE_TEXT}>
-              WhatsApp Web stays active in its isolated WebKitGTK profile while the screen
+              WhatsApp Web stays active in its isolated webview profile while the screen
               is hidden. Unlock or press Ctrl+Alt+L to resume.
             </p>
           </div>

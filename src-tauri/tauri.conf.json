@@ -17,7 +17,7 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["deb", "rpm", "appimage"],
+    "targets": "all",
     "category": "SocialNetworking",
     "shortDescription": "Lightweight WhatsApp Web desktop client",
     "longDescription": "Antara wraps WhatsApp Web in a lightweight Tauri desktop application with multi-account isolation, tray integration and native notifications.",
@@ -25,7 +25,9 @@
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/128x128@2x.png",
-      "icons/icon.png"
+      "icons/icon.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
     ],
     "linux": {
       "deb": {

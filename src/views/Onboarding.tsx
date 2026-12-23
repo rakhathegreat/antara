@@ -119,8 +119,8 @@ export function Onboarding({
                     Your messages, calm at home.
                   </h1>
                   <p className="m-0 max-w-[66ch] text-lg leading-[1.55] text-ash">
-                    Antara wraps WhatsApp Web in a lightweight Linux app using system
-                    WebKitGTK. Each account keeps its own isolated profile, notifications,
+                    Antara wraps WhatsApp Web in a lightweight desktop app using the system
+                    webview. Each account keeps its own isolated profile, notifications,
                     and shortcuts.
                   </p>
                 </div>
@@ -269,7 +269,7 @@ export function Onboarding({
                 </div>
                 <p className="m-0 flex items-center gap-2 text-[13px] leading-[1.5] text-ash [&_svg]:flex-none [&_svg]:text-ink">
                   <ShieldCheck size={15} aria-hidden="true" />
-                  Synthetic preview · Each account loads in its own WebKitGTK profile.
+                  Synthetic preview · Each account loads in its own isolated webview profile.
                 </p>
               </>
             ) : (
@@ -285,11 +285,11 @@ export function Onboarding({
                 </div>
                 <div className="flex flex-col items-center gap-2 min-w-0 max-w-full">
                   <h2 className="m-0 text-lg leading-[1.3] font-normal text-ink">
-                    Isolated WebKitGTK session ready on create
+                    Isolated webview session ready on create
                   </h2>
                   <p className="m-0 max-w-[38ch] text-[13px] leading-[1.5] text-ash [overflow-wrap:anywhere]">
                     After creating {name.trim() || "Personal"}, Antara launches an isolated
-                    WebKitGTK profile ready for your WhatsApp Web QR scan.
+                    webview profile ready for your WhatsApp Web QR scan.
                   </p>
                 </div>
               </div>

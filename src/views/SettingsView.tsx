@@ -62,7 +62,7 @@ const SECTION_HEAD: Record<SectionId, { title: string; description: string }> = 
   },
   privacy: {
     title: "Privacy & network",
-    description: "Global proxy routing, WebRTC shield, and WebKitGTK compatibility settings.",
+    description: "Global proxy routing, WebRTC shield, and system webview compatibility settings.",
   },
   custom: {
     title: "Custom CSS / JS",
@@ -74,7 +74,7 @@ const SECTION_HEAD: Record<SectionId, { title: string; description: string }> = 
   },
   about: {
     title: "About & updates",
-    description: "Version, WebKitGTK runtime, license, and local SQLite storage details.",
+    description: "Version, system webview runtime, license, and local SQLite storage details.",
   },
 };
 
@@ -551,7 +551,7 @@ export function SettingsView({
             </SettingRow>
             <SettingRow
               title="Hardware acceleration"
-              description="Use GPU compositing for WebKitGTK surfaces."
+              description="Use GPU compositing for system webview surfaces."
             >
               <Toggle
                 label="Hardware acceleration"
@@ -564,7 +564,7 @@ export function SettingsView({
             </SettingRow>
             <SettingRow
               title="Cache model"
-              description="How much asset data WebKitGTK keeps cached locally."
+              description="How much asset data the system webview keeps cached locally."
             >
               <Select
                 label="Cache model"
@@ -644,7 +644,7 @@ export function SettingsView({
             </div>
             <SettingRow
               title="Strict proxy"
-              description="Prevent direct connections outside the proxy where WebKitGTK supports it."
+              description="Prevent direct connections outside the proxy where the system webview supports it."
             >
               <Toggle
                 label="Strict proxy"
@@ -655,7 +655,7 @@ export function SettingsView({
             </SettingRow>
             <SettingRow
               title="WebRTC leak shield (best-effort)"
-              description="Reduces non-proxied UDP exposure within WebKitGTK platform limits."
+              description="Reduces non-proxied UDP exposure within system webview platform limits."
             >
               <Toggle
                 label="WebRTC leak shield"
@@ -679,7 +679,7 @@ export function SettingsView({
               <ShieldCheck size={16} aria-hidden="true" />
               <span>
                 All settings stay local in SQLite. Strict UDP blocking and Chromium cache
-                MiB limits are not exposed by WebKitGTK; Antara applies best-effort controls
+                MiB limits are not exposed by the system webview; Antara applies best-effort controls
                 and documents limits transparently in PRD §11.
               </span>
             </p>
@@ -792,8 +792,8 @@ export function SettingsView({
               <Pill tone="default">Version {appInfo?.version ?? "0.1.0"}</Pill>
             </div>
             <p className="mt-3 mb-0 text-sm leading-normal text-ash max-w-[66ch] wrap-anywhere">
-              A lightweight WhatsApp Web client for Linux built with Tauri 2, Rust, and
-              React on system WebKitGTK. Inspired by ZapZap.
+              A lightweight WhatsApp Web client for {appInfo?.platform ?? "your desktop"} built
+              with Tauri 2, Rust, and React on the system webview. Inspired by ZapZap.
             </p>
             <div className="mt-3">
               <SettingRow title="App version">
@@ -801,9 +801,14 @@ export function SettingsView({
                   {appInfo?.version ?? "0.1.0"}
                 </span>
               </SettingRow>
+              <SettingRow title="Platform">
+                <span className="text-[13px] leading-normal text-ink text-right max-900:text-left">
+                  {appInfo?.platform ?? "-"}
+                </span>
+              </SettingRow>
               <SettingRow title="Rendering engine">
                 <span className="text-[13px] leading-normal text-ink text-right max-900:text-left">
-                  WebKitGTK (system)
+                  {appInfo?.webviewEngine ?? "System webview"}
                 </span>
               </SettingRow>
               <SettingRow title="Database schema">

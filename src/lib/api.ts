@@ -143,6 +143,8 @@ export async function fetchAppInfo(): Promise<AppInfo> {
     version: "0.1.0",
     dataDir: "Browser preview mode (localStorage)",
     schemaVersion: 2,
+    platform: "Browser preview",
+    webviewEngine: "Browser preview",
   };
 }
 

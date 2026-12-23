@@ -44,7 +44,7 @@ const INITIAL_THREADS: PreviewThread[] = [
       {
         id: "m1",
         direction: "in",
-        text: "Did you compare idle RAM with three active WebKitGTK sessions?",
+        text: "Did you compare idle RAM with three active webview sessions?",
         time: "19:24",
       },
       {

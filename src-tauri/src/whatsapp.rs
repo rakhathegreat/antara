@@ -14,12 +14,36 @@ use crate::{db, AppState};
 
 pub const WHATSAPP_WEB_URL: &str = "https://web.whatsapp.com";
 
-// WhatsApp Web rejects bare WebKitGTK UA strings on initial load; provide a
-// standard Linux desktop browser UA unless the user specifies an override.
+// WhatsApp Web rejects bare Linux webview UA strings on initial load; provide
+// a standard desktop browser UA unless the user specifies an override. The
+// identity follows the host OS so WhatsApp enables the right browser path
+// (notably on Windows/WebView2 where calling requires a Windows browser UA).
 const CHROME_DESKTOP_VERSION: &str = "131.0.0.0";
+const SAFARI_DESKTOP_VERSION: &str = "18.3";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TargetOs {
+    Linux,
+    Windows,
+    MacOs,
+}
+
+fn host_os() -> TargetOs {
+    if cfg!(target_os = "windows") {
+        TargetOs::Windows
+    } else if cfg!(target_os = "macos") {
+        TargetOs::MacOs
+    } else {
+        TargetOs::Linux
+    }
+}
 
 fn device_arch_for_ua() -> &'static str {
-    match std::env::consts::ARCH {
+    device_arch_for_ua_arch(std::env::consts::ARCH)
+}
+
+fn device_arch_for_ua_arch(arch: &str) -> &str {
+    match arch {
         "x86_64" => "x86_64",
         "x86" => "i686",
         "aarch64" => "aarch64",
@@ -28,15 +52,56 @@ fn device_arch_for_ua() -> &'static str {
     }
 }
 
+fn platform_for_os(os: TargetOs, arch: &str) -> String {
+    match os {
+        TargetOs::Linux => format!("Linux {}", device_arch_for_ua_arch(arch)),
+        TargetOs::Windows => "Win32".to_string(),
+        TargetOs::MacOs => "MacIntel".to_string(),
+    }
+}
+
+fn desktop_user_agent_for(os: TargetOs, arch: &str) -> String {
+    match os {
+        TargetOs::Linux => format!(
+            "Mozilla/5.0 (X11; Linux {arch}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{CHROME_DESKTOP_VERSION} Safari/537.36",
+            arch = device_arch_for_ua_arch(arch),
+        ),
+        TargetOs::Windows => format!(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{CHROME_DESKTOP_VERSION} Safari/537.36"
+        ),
+        TargetOs::MacOs => format!(
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/{SAFARI_DESKTOP_VERSION} Safari/605.1.15"
+        ),
+    }
+}
+
 fn device_platform() -> String {
-    format!("Linux {}", device_arch_for_ua())
+    platform_for_os(host_os(), std::env::consts::ARCH)
 }
 
 fn default_desktop_ua() -> String {
-    format!(
-        "Mozilla/5.0 (X11; {platform}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{CHROME_DESKTOP_VERSION} Safari/537.36",
-        platform = device_platform(),
-    )
+    desktop_user_agent_for(host_os(), std::env::consts::ARCH)
+}
+
+/// Keep `navigator.platform` consistent with the effective User-Agent,
+/// including per-account custom overrides.
+fn platform_for_user_agent(ua: &str) -> String {
+    let lower = ua.to_ascii_lowercase();
+    if lower.contains("windows") {
+        return "Win32".to_string();
+    }
+    if lower.contains("macintosh") || lower.contains("mac os x") {
+        return "MacIntel".to_string();
+    }
+    if lower.contains("linux") || lower.contains("x11") {
+        for arch in ["x86_64", "aarch64", "armv7l", "i686", "i386"] {
+            if lower.contains(arch) {
+                return format!("Linux {arch}");
+            }
+        }
+        return format!("Linux {}", device_arch_for_ua());
+    }
+    device_platform()
 }
 
 fn effective_user_agent(account: &db::Account) -> String {
@@ -180,8 +245,12 @@ fn media_debug_log(message: &str) {
             return;
         }
         use std::io::Write;
-        let dir = std::path::Path::new("/tmp/opencode/antara-media");
-        let _ = std::fs::create_dir_all(dir);
+        let dir = if cfg!(target_os = "linux") {
+            std::path::PathBuf::from("/tmp/opencode/antara-media")
+        } else {
+            std::env::temp_dir().join("antara-media")
+        };
+        let _ = std::fs::create_dir_all(&dir);
         if let Ok(mut file) = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -243,15 +312,70 @@ pub fn is_allowed_whatsapp_url(url: &Url) -> bool {
     }
 }
 
+/// Only the primary WhatsApp Web origin may use the camera, microphone,
+/// notifications, clipboard or screen capture. Subdomains and `data:`/`blob:`
+/// pages are navigation targets, not trusted permission origins.
+pub fn is_whatsapp_permission_origin(url: &Url) -> bool {
+    url.scheme() == "https"
+        && url
+            .host_str()
+            .map(|host| host.eq_ignore_ascii_case("web.whatsapp.com"))
+            .unwrap_or(false)
+}
+
+fn permission_response_for_url(url: Option<&Url>, request: PermissionKind) -> PermissionResponse {
+    let Some(url) = url else {
+        return PermissionResponse::Deny;
+    };
+    if !is_whatsapp_permission_origin(url) {
+        return PermissionResponse::Deny;
+    }
+    match request {
+        PermissionKind::Notifications
+        | PermissionKind::Microphone
+        | PermissionKind::Camera
+        | PermissionKind::ClipboardRead
+        | PermissionKind::DisplayCapture => PermissionResponse::Allow,
+        _ => PermissionResponse::Default,
+    }
+}
+
 pub fn open_external_https(url: &Url) -> Result<(), String> {
     if url.scheme() != "https" {
         return Err("Only HTTPS external links can be opened".into());
     }
-    Command::new("xdg-open")
-        .arg(url.as_str())
+    external_open_command(url.as_str())
         .spawn()
         .map_err(|err| format!("Failed to launch browser for link: {err}"))?;
     Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn external_open_command(url: &str) -> Command {
+    let mut command = Command::new("rundll32");
+    command.arg("url.dll,FileProtocolHandler").arg(url);
+    command
+}
+
+#[cfg(target_os = "macos")]
+fn external_open_command(url: &str) -> Command {
+    let mut command = Command::new("open");
+    command.arg(url);
+    command
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn external_open_command(url: &str) -> Command {
+    let mut command = Command::new("xdg-open");
+    command.arg(url);
+    command
+}
+
+#[cfg(not(any(unix, target_os = "windows")))]
+fn external_open_command(url: &str) -> Command {
+    let mut command = Command::new("xdg-open");
+    command.arg(url);
+    command
 }
 
 pub fn parse_unread_from_title(title: &str) -> u32 {
@@ -281,22 +405,45 @@ fn parse_setting_bool(settings: &HashMap<String, String>, key: &str, default: bo
     }
 }
 
+fn home_dir() -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(profile) = std::env::var_os("USERPROFILE").filter(|value| !value.is_empty()) {
+            return Some(PathBuf::from(profile));
+        }
+        if let (Some(drive), Some(path)) = (
+            std::env::var_os("HOMEDRIVE").filter(|value| !value.is_empty()),
+            std::env::var_os("HOMEPATH").filter(|value| !value.is_empty()),
+        ) {
+            let mut home = PathBuf::from(drive);
+            home.push(path);
+            return Some(home);
+        }
+    }
+    std::env::var_os("HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
 pub fn expand_user_dir(raw: &str) -> PathBuf {
     let trimmed = raw.trim();
-    if let Some(suffix) = trimmed.strip_prefix("~/") {
-        if let Ok(home) = std::env::var("HOME") {
-            return PathBuf::from(home).join(suffix);
+    if let Some(suffix) = trimmed
+        .strip_prefix("~/")
+        .or_else(|| trimmed.strip_prefix("~\\"))
+    {
+        if let Some(home) = home_dir() {
+            return home.join(suffix);
         }
     } else if trimmed == "~" {
-        if let Ok(home) = std::env::var("HOME") {
-            return PathBuf::from(home);
+        if let Some(home) = home_dir() {
+            return home;
         }
     }
     if trimmed.is_empty() {
-        if let Ok(home) = std::env::var("HOME") {
-            return PathBuf::from(home).join("Downloads").join("Antara");
+        if let Some(home) = home_dir() {
+            return home.join("Downloads").join("Antara");
         }
-        return PathBuf::from("/tmp/antara-downloads");
+        return std::env::temp_dir().join("antara-downloads");
     }
     PathBuf::from(trimmed)
 }
@@ -390,10 +537,10 @@ fn build_init_script(
   window.__ANTARA_SOUND_OVERRIDE__ = {sound_override};
   window.__ANTARA_HOST_NOTIFICATIONS__ = {host_notifications};
 
-  // WebKitGTK applies a site-specific quirk for whatsapp.com that forces a
-  // macOS Safari user agent in JavaScript even when WebKitSettings has a
+  // WebKit applies a site-specific quirk for whatsapp.com that forces a
+  // macOS Safari user agent in JavaScript even when the webview has a
   // custom UA. Patch the JS-visible navigator values so WhatsApp sees the
-  // configured desktop identity (defaults to Chrome on this Linux device).
+  // configured desktop identity for the host OS (or the account override).
   // Also expose a helper the host uses to pause media in hidden accounts.
   var antaraUA = {ua_json};
   var antaraPlatform = {platform_json};
@@ -785,7 +932,7 @@ fn ensure_account_webview<R: Runtime>(
     let custom_js = parse_setting_string(settings, "custom.js", "");
 
     let ua = effective_user_agent(account);
-    let platform = device_platform();
+    let platform = platform_for_user_agent(&ua);
 
     let account_id_nav = account.id.clone();
     let account_id_title = account.id.clone();
@@ -826,6 +973,11 @@ fn ensure_account_webview<R: Runtime>(
         // Let the rounded shell canvas show through the webview corners.
         .transparent(true);
 
+    #[cfg(target_os = "windows")]
+    {
+        builder = builder.additional_browser_args(crate::WINDOWS_WEBVIEW_BROWSER_ARGS);
+    }
+
     if let Some(proxy) = resolve_proxy_url(settings) {
         builder = builder.proxy_url(proxy);
     }
@@ -846,13 +998,18 @@ fn ensure_account_webview<R: Runtime>(
             }
             NewWindowResponse::Deny
         })
-        .on_permission_request(|_wv, request| match request {
-            PermissionKind::Notifications
-            | PermissionKind::Microphone
-            | PermissionKind::Camera
-            | PermissionKind::ClipboardRead
-            | PermissionKind::DisplayCapture => PermissionResponse::Allow,
-            _ => PermissionResponse::Default,
+        .on_permission_request(move |wv, request| {
+            let url = wv.url().ok();
+            let response = permission_response_for_url(url.as_ref(), request);
+            if media_diagnostics_enabled() {
+                media_debug_log(&format!(
+                    "permission {} {} -> {:?}",
+                    request,
+                    url.as_ref().map(Url::as_str).unwrap_or("-"),
+                    response
+                ));
+            }
+            response
         })
         .on_document_title_changed(move |_wv, title| {
             if let Some(diag) = title.strip_prefix("ANTARA-DIAG ") {
@@ -1259,6 +1416,21 @@ fn apply_performance_settings<R: Runtime>(
                 } else {
                     HardwareAccelerationPolicy::Never
                 });
+
+                // WebKitGTK disables media-stream capture by default, which
+                // also hides `navigator.mediaDevices` and makes WhatsApp Web
+                // treat the browser as unable to place calls. Enable
+                // getUserMedia/getDisplayMedia and WebRTC explicitly before
+                // the first navigation. Also let incoming call rings/audio
+                // play without a fresh user gesture.
+                web_settings.set_enable_media_stream(true);
+                web_settings.set_enable_webrtc(true);
+                web_settings.set_media_playback_requires_user_gesture(false);
+                media_debug_log(&format!(
+                    "webkit media stream={} webrtc={}",
+                    web_settings.enables_media_stream(),
+                    web_settings.enables_webrtc(),
+                ));
             }
             if let Some(context) = webview.context() {
                 context.set_cache_model(if use_document_cache {
@@ -1606,6 +1778,51 @@ mod tests {
     }
 
     #[test]
+    fn media_permissions_are_limited_to_primary_whatsapp_origin() {
+        let primary = Url::parse("https://web.whatsapp.com/").unwrap();
+        assert!(is_whatsapp_permission_origin(&primary));
+        assert_eq!(
+            permission_response_for_url(Some(&primary), PermissionKind::Microphone),
+            PermissionResponse::Allow
+        );
+        assert_eq!(
+            permission_response_for_url(Some(&primary), PermissionKind::Camera),
+            PermissionResponse::Allow
+        );
+        assert_eq!(
+            permission_response_for_url(Some(&primary), PermissionKind::DisplayCapture),
+            PermissionResponse::Allow
+        );
+
+        for untrusted in [
+            "https://evil.example.com/",
+            "https://chat.whatsapp.com/",
+            "https://web.whatsapp.com.evil.example/",
+            "http://web.whatsapp.com/",
+            "data:text/html,<script>getUserMedia()</script>",
+            "blob:https://web.whatsapp.com/not-an-origin",
+        ] {
+            let url = Url::parse(untrusted).unwrap();
+            assert!(
+                !is_whatsapp_permission_origin(&url),
+                "{untrusted} must not receive media permissions"
+            );
+            assert_eq!(
+                permission_response_for_url(Some(&url), PermissionKind::Camera),
+                PermissionResponse::Deny
+            );
+            assert_eq!(
+                permission_response_for_url(Some(&url), PermissionKind::Microphone),
+                PermissionResponse::Deny
+            );
+        }
+        assert_eq!(
+            permission_response_for_url(None, PermissionKind::Microphone),
+            PermissionResponse::Deny
+        );
+    }
+
+    #[test]
     fn builds_chat_url_with_optional_message() {
         let plain = build_chat_url("+62 812-3456-7890", None).unwrap();
         assert_eq!(
@@ -1642,13 +1859,69 @@ mod tests {
     }
 
     #[test]
-    fn default_desktop_user_agent_matches_device() {
+    fn desktop_user_agents_follow_platform() {
+        let linux = desktop_user_agent_for(TargetOs::Linux, "x86_64");
+        assert!(linux.contains("(X11; Linux x86_64)"));
+        assert!(linux.contains("Chrome/"));
+        assert!(!linux.contains("Macintosh"));
+
+        let windows = desktop_user_agent_for(TargetOs::Windows, "x86_64");
+        assert!(windows.contains("(Windows NT 10.0; Win64; x64)"));
+        assert!(windows.contains("Chrome/"));
+        assert!(!windows.contains("Linux"));
+        assert_eq!(platform_for_os(TargetOs::Windows, "x86_64"), "Win32");
+
+        let macos = desktop_user_agent_for(TargetOs::MacOs, "aarch64");
+        assert!(macos.contains("(Macintosh; Intel Mac OS X 10_15_7)"));
+        assert!(macos.contains("Safari/"));
+        assert!(!macos.contains("Chrome/"));
+        assert_eq!(platform_for_os(TargetOs::MacOs, "aarch64"), "MacIntel");
+    }
+
+    #[test]
+    fn default_desktop_user_agent_matches_host_os() {
         let ua = default_desktop_ua();
         let platform = device_platform();
-        assert!(ua.contains(&format!("(X11; {platform})")));
-        assert!(ua.contains("Chrome/"));
-        assert!(!ua.contains("Macintosh"));
-        assert_eq!(platform, format!("Linux {}", device_arch_for_ua()));
+        match host_os() {
+            TargetOs::Linux => {
+                assert!(ua.contains(&format!("(X11; {platform})")));
+                assert!(ua.contains("Chrome/"));
+                assert_eq!(platform, format!("Linux {}", device_arch_for_ua()));
+            }
+            TargetOs::Windows => {
+                assert!(ua.contains("(Windows NT 10.0; Win64; x64)"));
+                assert!(ua.contains("Chrome/"));
+                assert_eq!(platform, "Win32");
+            }
+            TargetOs::MacOs => {
+                assert!(ua.contains("(Macintosh; Intel Mac OS X"));
+                assert!(ua.contains("Safari/"));
+                assert_eq!(platform, "MacIntel");
+            }
+        }
+    }
+
+    #[test]
+    fn navigator_platform_tracks_custom_user_agent() {
+        assert_eq!(
+            platform_for_user_agent(
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"
+            ),
+            "Win32"
+        );
+        assert_eq!(
+            platform_for_user_agent(
+                "Mozilla/5.0 (X11; Linux aarch64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"
+            ),
+            "Linux aarch64"
+        );
+        assert_eq!(
+            platform_for_user_agent(
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/18.3 Safari/605.1.15"
+            ),
+            "MacIntel"
+        );
+        assert_eq!(platform_for_user_agent("Custom"), device_platform());
     }
 
     #[test]

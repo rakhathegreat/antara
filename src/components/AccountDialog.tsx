@@ -50,7 +50,7 @@ export function AccountDialog({ mode, account, onClose, onSubmit }: AccountDialo
       title={mode === "add" ? "Add account" : "Edit account"}
       description={
         mode === "add"
-          ? "Create an isolated WebKitGTK profile for another WhatsApp Web session."
+          ? "Create an isolated webview profile for another WhatsApp Web session."
           : "Update the account label, badge, or custom User-Agent override."
       }
       fallbackFocusSelector="[data-account-active='true'], [data-focus-primary]"

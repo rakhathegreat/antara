@@ -37,7 +37,7 @@ export const DEFAULT_SETTINGS: SettingsMap = {
   "custom.enabled": true,
   "custom.css":
     "/* Compact sidebar chat list (CST-05) */\n#pane-side { min-width: 85px; max-width: 360px; }\n[data-testid=\"chat-list\"] { font-size: 14px; }",
-  "custom.js": "// Optional scripts run inside each active WebKitGTK profile",
+  "custom.js": "// Optional scripts run inside each active webview profile",
   "onboarding.completed": false,
 };
 

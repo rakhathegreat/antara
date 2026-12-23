@@ -25,6 +25,8 @@ export type AppInfo = {
   version: string;
   dataDir: string;
   schemaVersion: number;
+  platform: string;
+  webviewEngine: string;
 };
 
 export type SettingsMap = Record<string, unknown>;
