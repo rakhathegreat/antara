@@ -2,6 +2,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { Account, AccountDraft, AppInfo, SettingsMap } from "../types";
 import { DEFAULT_SETTINGS, DEMO_ACCOUNTS } from "./presets";
+import { isNotificationSoundId } from "./sounds";
 
 export type StageBounds = {
   x: number;
@@ -97,6 +98,9 @@ function normalizeStoredAccount(raw: unknown): Account | null {
     dnd: value.dnd === true,
     userAgent:
       typeof value.userAgent === "string" && value.userAgent ? value.userAgent : null,
+    notificationSound: isNotificationSoundId(value.notificationSound)
+      ? value.notificationSound
+      : null,
     sortOrder:
       typeof value.sortOrder === "number" && Number.isFinite(value.sortOrder)
         ? value.sortOrder
@@ -138,7 +142,7 @@ export async function fetchAppInfo(): Promise<AppInfo> {
     name: "Antara",
     version: "0.1.0",
     dataDir: "Browser preview mode (localStorage)",
-    schemaVersion: 1,
+    schemaVersion: 2,
   };
 }
 
@@ -174,6 +178,7 @@ export async function createAccount(draft: AccountDraft): Promise<Account> {
     enabled: true,
     dnd: false,
     userAgent: draft.userAgent || null,
+    notificationSound: null,
     sortOrder: Math.max(0, ...accounts.map((a) => a.sortOrder), 0) + 1,
     createdAt: ts,
     updatedAt: ts,
@@ -194,6 +199,7 @@ export async function updateAccount(account: Account): Promise<Account> {
         enabled: account.enabled,
         dnd: account.dnd,
         userAgent: account.userAgent,
+        notificationSound: account.notificationSound,
       },
     });
   }
@@ -286,11 +292,17 @@ export async function applyWhatsappCustomization(): Promise<void> {
   await invoke("apply_whatsapp_customization");
 }
 
+export type NotificationSoundEvent = {
+  accountId: string;
+  sound: string;
+};
+
 export async function listenWhatsappEvents(handlers: {
   onUnread?: (id: string, unread: number) => void;
   onLoad?: (id: string, status: WhatsappLoadStatus, url: string) => void;
   onDownload?: (info: WhatsappDownloadInfo) => void;
   onOpenSettings?: () => void;
+  onNotificationSound?: (event: NotificationSoundEvent) => void;
 }): Promise<() => void> {
   if (!TAURI_RUNTIME) return () => {};
 
@@ -306,6 +318,9 @@ export async function listenWhatsappEvents(handlers: {
     }),
     listen("antara://open-settings", () => {
       handlers.onOpenSettings?.();
+    }),
+    listen<NotificationSoundEvent>("antara://notification-sound", (event) => {
+      handlers.onNotificationSound?.(event.payload);
     }),
   ]);
 

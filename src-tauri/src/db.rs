@@ -26,13 +26,15 @@ pub struct Account {
     pub enabled: bool,
     pub dnd: bool,
     pub user_agent: Option<String>,
+    pub notification_sound: Option<String>,
     pub sort_order: i64,
     pub created_at: String,
     pub updated_at: String,
 }
 
-const ACCOUNT_COLUMNS: &str =
-    "id, name, icon, icon_kind, enabled, dnd, user_agent, sort_order, created_at, updated_at";
+pub const NOTIFICATION_SOUNDS: [&str; 3] = ["chime", "ping", "drop"];
+
+const ACCOUNT_COLUMNS: &str = "id, name, icon, icon_kind, enabled, dnd, user_agent, notification_sound, sort_order, created_at, updated_at";
 
 fn account_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Account> {
     Ok(Account {
@@ -43,9 +45,10 @@ fn account_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Account> {
         enabled: row.get(4)?,
         dnd: row.get(5)?,
         user_agent: row.get(6)?,
-        sort_order: row.get(7)?,
-        created_at: row.get(8)?,
-        updated_at: row.get(9)?,
+        notification_sound: row.get(7)?,
+        sort_order: row.get(8)?,
+        created_at: row.get(9)?,
+        updated_at: row.get(10)?,
     })
 }
 
@@ -62,6 +65,28 @@ fn validate_name(name: &str) -> Result<&str, DbError> {
         ));
     }
     Ok(trimmed)
+}
+
+fn validate_notification_sound(sound: Option<&str>) -> Result<Option<&str>, DbError> {
+    match sound.map(str::trim).filter(|value| !value.is_empty()) {
+        None => Ok(None),
+        Some(value) if NOTIFICATION_SOUNDS.contains(&value) => Ok(Some(value)),
+        Some(value) => Err(DbError::InvalidInput(format!(
+            "Unknown notification sound: {value}"
+        ))),
+    }
+}
+
+fn column_exists(conn: &Connection, table: &str, column: &str) -> Result<bool, DbError> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let name: String = row.get(1)?;
+        if name == column {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Creates the schema for a fresh database or upgrades an existing one.
@@ -95,6 +120,13 @@ pub fn init_schema(conn: &Connection) -> Result<(), DbError> {
     )?;
 
     let current = schema_version(conn)?;
+    if current < 2 && !column_exists(conn, "accounts", "notification_sound")? {
+        // v1 -> v2: per-account notification sound override (NULL = WhatsApp default).
+        conn.execute(
+            "ALTER TABLE accounts ADD COLUMN notification_sound TEXT",
+            [],
+        )?;
+    }
     if current < super::SCHEMA_VERSION {
         conn.pragma_update(None, "user_version", super::SCHEMA_VERSION)?;
     }
@@ -183,6 +215,7 @@ pub fn update_account(
     enabled: bool,
     dnd: bool,
     user_agent: Option<&str>,
+    notification_sound: Option<&str>,
 ) -> Result<Account, DbError> {
     let name = validate_name(name)?;
     let icon_kind = if icon_kind.trim().is_empty() {
@@ -190,6 +223,7 @@ pub fn update_account(
     } else {
         icon_kind.trim()
     };
+    let notification_sound = validate_notification_sound(notification_sound)?;
 
     let changed = conn.execute(
         "UPDATE accounts SET
@@ -199,9 +233,19 @@ pub fn update_account(
             enabled = ?5,
             dnd = ?6,
             user_agent = ?7,
+            notification_sound = ?8,
             updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
          WHERE id = ?1",
-        params![id, name, icon, icon_kind, enabled, dnd, user_agent],
+        params![
+            id,
+            name,
+            icon,
+            icon_kind,
+            enabled,
+            dnd,
+            user_agent,
+            notification_sound
+        ],
     )?;
 
     if changed == 0 {
@@ -309,6 +353,7 @@ mod tests {
             false,
             true,
             Some("Custom/1.0"),
+            Some("chime"),
         )
         .unwrap();
         assert_eq!(updated.name, "Pribadi Baru");
@@ -316,6 +361,7 @@ mod tests {
         assert!(!updated.enabled);
         assert!(updated.dnd);
         assert_eq!(updated.user_agent.as_deref(), Some("Custom/1.0"));
+        assert_eq!(updated.notification_sound.as_deref(), Some("chime"));
 
         let listed = list_accounts(&conn).unwrap();
         assert_eq!(listed.len(), 2);
@@ -342,9 +388,76 @@ mod tests {
     fn updates_missing_account_returns_not_found() {
         let conn = memory_db();
         assert!(matches!(
-            update_account(&conn, "99", "Hantu", None, "preset", true, false, None),
+            update_account(
+                &conn,
+                "99",
+                "Hantu",
+                None,
+                "preset",
+                true,
+                false,
+                None,
+                None
+            ),
             Err(DbError::NotFound(_))
         ));
+    }
+
+    #[test]
+    fn rejects_unknown_notification_sound() {
+        let conn = memory_db();
+        let account = create_account(&conn, "Pribadi", Some("sprout"), "preset", None).unwrap();
+        assert!(account.notification_sound.is_none());
+        assert!(matches!(
+            update_account(
+                &conn,
+                &account.id,
+                "Pribadi",
+                None,
+                "preset",
+                true,
+                false,
+                None,
+                Some("airhorn")
+            ),
+            Err(DbError::InvalidInput(_))
+        ));
+    }
+
+    #[test]
+    fn migrates_v1_database_preserving_accounts() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "
+            CREATE TABLE accounts (
+                id          TEXT PRIMARY KEY,
+                name        TEXT NOT NULL,
+                icon        TEXT,
+                icon_kind   TEXT NOT NULL DEFAULT 'svg',
+                enabled     INTEGER NOT NULL DEFAULT 1,
+                dnd         INTEGER NOT NULL DEFAULT 0,
+                user_agent  TEXT,
+                sort_order  INTEGER NOT NULL DEFAULT 0,
+                created_at  TEXT NOT NULL,
+                updated_at  TEXT NOT NULL
+            );
+            CREATE TABLE settings (
+                key   TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+            INSERT INTO accounts (id, name, icon_kind, sort_order, created_at, updated_at)
+                VALUES ('1', 'Lama', 'preset', 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+            PRAGMA user_version = 1;
+            ",
+        )
+        .unwrap();
+
+        init_schema(&conn).unwrap();
+
+        assert_eq!(schema_version(&conn).unwrap(), super::super::SCHEMA_VERSION);
+        let account = get_account(&conn, "1").unwrap().unwrap();
+        assert_eq!(account.name, "Lama");
+        assert!(account.notification_sound.is_none());
     }
 
     #[test]

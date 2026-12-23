@@ -91,6 +91,44 @@ pub struct DownloadEventPayload {
     pub success: Option<bool>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationSoundPayload {
+    pub account_id: String,
+    pub sound: String,
+}
+
+#[derive(Clone)]
+struct NotificationPatch {
+    enabled: bool,
+    hide_names: bool,
+    label: String,
+    sound_override: bool,
+}
+
+impl Default for NotificationPatch {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            hide_names: false,
+            label: "Antara".into(),
+            sound_override: false,
+        }
+    }
+}
+
+fn notification_patch(
+    account: &db::Account,
+    settings: &HashMap<String, String>,
+) -> NotificationPatch {
+    NotificationPatch {
+        enabled: parse_setting_bool(settings, "notifications.enabled", true),
+        hide_names: parse_setting_bool(settings, "notifications.hideNames", false),
+        label: account.name.clone(),
+        sound_override: account.notification_sound.is_some(),
+    }
+}
+
 pub fn webview_label(account_id: &str) -> String {
     format!("wa-{account_id}")
 }
@@ -331,14 +369,26 @@ fn resolve_proxy_url(settings: &HashMap<String, String>) -> Option<Url> {
     Url::parse(&formatted).ok()
 }
 
-fn build_init_script(dnd: bool, wa_theme: &str, user_agent: &str, platform: &str) -> String {
+fn build_init_script(
+    dnd: bool,
+    wa_theme: &str,
+    user_agent: &str,
+    platform: &str,
+    notif: &NotificationPatch,
+) -> String {
     let theme_json = serde_json::to_string(wa_theme).unwrap_or_else(|_| "\"system\"".into());
     let ua_json = serde_json::to_string(user_agent).unwrap_or_else(|_| "\"\"".into());
     let platform_json = serde_json::to_string(platform).unwrap_or_else(|_| "\"\"".into());
+    let label_json = serde_json::to_string(&notif.label).unwrap_or_else(|_| "\"Antara\"".into());
     format!(
         r#"(function () {{
   window.__ANTARA_DND__ = {dnd};
   window.__ANTARA_THEME__ = {theme_json};
+  window.__ANTARA_NOTIFICATIONS_ENABLED__ = {notifications_enabled};
+  window.__ANTARA_HIDE_NAMES__ = {hide_names};
+  window.__ANTARA_ACCOUNT_LABEL__ = {label_json};
+  window.__ANTARA_SOUND_OVERRIDE__ = {sound_override};
+  window.__ANTARA_HOST_NOTIFICATIONS__ = {host_notifications};
 
   // WebKitGTK applies a site-specific quirk for whatsapp.com that forces a
   // macOS Safari user agent in JavaScript even when WebKitSettings has a
@@ -424,7 +474,7 @@ fn build_init_script(dnd: bool, wa_theme: &str, user_agent: &str, platform: &str
     window.__ANTARA_NOTIFICATION_PATCHED__ = true;
     var NativeNotification = window.Notification;
     var AntaraNotification = function (title, options) {{
-      if (window.__ANTARA_DND__) {{
+      if (!window.__ANTARA_NOTIFICATIONS_ENABLED__ || window.__ANTARA_DND__) {{
         return {{
           title: title,
           close: function () {{}},
@@ -432,7 +482,16 @@ fn build_init_script(dnd: bool, wa_theme: &str, user_agent: &str, platform: &str
           removeEventListener: function () {{}},
         }};
       }}
-      return new NativeNotification(title, options);
+      var notifTitle = title;
+      var notifOptions = options ? Object.assign({{}}, options) : {{}};
+      if (window.__ANTARA_HIDE_NAMES__) {{
+        notifTitle = window.__ANTARA_ACCOUNT_LABEL__ || "Antara";
+        notifOptions.body = "New message";
+      }}
+      if (window.__ANTARA_SOUND_OVERRIDE__) {{
+        notifOptions.silent = true;
+      }}
+      return new NativeNotification(notifTitle, notifOptions);
     }};
     AntaraNotification.prototype = NativeNotification.prototype;
     Object.defineProperty(AntaraNotification, "permission", {{
@@ -445,8 +504,74 @@ fn build_init_script(dnd: bool, wa_theme: &str, user_agent: &str, platform: &str
     }};
     window.Notification = AntaraNotification;
   }}
+
+  // WhatsApp Web delivers message alerts through the service worker
+  // registration rather than `new Notification(...)`. WebKitGTK does not
+  // emit `show-notification` for those service-worker alerts, so mirror the
+  // privacy masking and mute gates here. On Linux the host owns the desktop
+  // notification and the optional per-account tone; elsewhere keep WebKit's
+  // default notification path.
+  try {{
+    var registrationProto = window.ServiceWorkerRegistration && window.ServiceWorkerRegistration.prototype;
+    if (registrationProto && typeof registrationProto.showNotification === "function" && !window.__ANTARA_SW_NOTIFICATION_PATCHED__) {{
+      window.__ANTARA_SW_NOTIFICATION_PATCHED__ = true;
+      var nativeShowNotification = registrationProto.showNotification;
+      var antaraSendNotificationSound = function () {{
+        if (!window.__ANTARA_SOUND_OVERRIDE__) return;
+        try {{
+          if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.antara) {{
+            window.webkit.messageHandlers.antara.postMessage("notification-sound");
+          }}
+        }} catch (e) {{}}
+      }};
+      var antaraPostHostNotification = function (title, options) {{
+        try {{
+          if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.antara) {{
+            window.webkit.messageHandlers.antara.postMessage(JSON.stringify({{
+              type: "notification",
+              title: String(title == null ? "" : title),
+              body: String(options && options.body != null ? options.body : ""),
+            }}));
+          }}
+        }} catch (e) {{}}
+      }};
+      registrationProto.showNotification = function (title, options) {{
+        if (!window.__ANTARA_NOTIFICATIONS_ENABLED__ || window.__ANTARA_DND__) {{
+          return Promise.resolve();
+        }}
+        var notifTitle = title;
+        var notifOptions = options ? Object.assign({{}}, options) : {{}};
+        if (window.__ANTARA_HIDE_NAMES__) {{
+          notifTitle = window.__ANTARA_ACCOUNT_LABEL__ || "Antara";
+          notifOptions.body = "New message";
+        }}
+        if (window.__ANTARA_SOUND_OVERRIDE__) {{
+          notifOptions.silent = true;
+        }}
+        if (window.__ANTARA_HOST_NOTIFICATIONS__) {{
+          antaraPostHostNotification(notifTitle, notifOptions);
+          return Promise.resolve();
+        }}
+        var showResult = nativeShowNotification.call(this, notifTitle, notifOptions);
+        try {{
+          Promise.resolve(showResult).then(function () {{
+            antaraSendNotificationSound();
+          }}, function () {{}});
+        }} catch (e) {{}}
+        return showResult;
+      }};
+    }}
+  }} catch (e) {{}}
 }})();"#,
         dnd = if dnd { "true" } else { "false" },
+        host_notifications = if cfg!(target_os = "linux") {
+            "true"
+        } else {
+            "false"
+        },
+        notifications_enabled = if notif.enabled { "true" } else { "false" },
+        hide_names = if notif.hide_names { "true" } else { "false" },
+        sound_override = if notif.sound_override { "true" } else { "false" },
     )
 }
 
@@ -533,14 +658,20 @@ fn build_runtime_patch_js(
     custom_css: &str,
     custom_js: &str,
     media_diag: bool,
+    notif: &NotificationPatch,
 ) -> String {
     let theme_json = serde_json::to_string(wa_theme).unwrap_or_else(|_| "\"system\"".into());
     let css_json = serde_json::to_string(custom_css).unwrap_or_else(|_| "\"\"".into());
     let js_json = serde_json::to_string(custom_js).unwrap_or_else(|_| "\"\"".into());
+    let label_json = serde_json::to_string(&notif.label).unwrap_or_else(|_| "\"Antara\"".into());
 
     format!(
         r#"(function () {{
   window.__ANTARA_DND__ = {dnd};
+  window.__ANTARA_NOTIFICATIONS_ENABLED__ = {notifications_enabled};
+  window.__ANTARA_HIDE_NAMES__ = {hide_names};
+  window.__ANTARA_ACCOUNT_LABEL__ = {label_json};
+  window.__ANTARA_SOUND_OVERRIDE__ = {sound_override};
   var pref = {theme_json};
   window.__ANTARA_THEME__ = pref;
 
@@ -620,6 +751,9 @@ fn build_runtime_patch_js(
 }})();"#,
         dnd = if dnd { "true" } else { "false" },
         custom_enabled = if custom_enabled { "true" } else { "false" },
+        notifications_enabled = if notif.enabled { "true" } else { "false" },
+        hide_names = if notif.hide_names { "true" } else { "false" },
+        sound_override = if notif.sound_override { "true" } else { "false" },
         media_diag_js = if media_diag { MEDIA_DIAG_JS } else { "" },
     )
 }
@@ -640,8 +774,11 @@ fn ensure_account_webview<R: Runtime>(
     std::fs::create_dir_all(&profile)
         .map_err(|err| format!("Failed to create profile directory: {err}"))?;
 
-    let target_url =
-        Url::parse(WHATSAPP_WEB_URL).map_err(|err| format!("Invalid WhatsApp URL: {err}"))?;
+    #[cfg(target_os = "linux")]
+    let initial_url = Url::parse("about:blank").map_err(|err| format!("Invalid URL: {err}"))?;
+    #[cfg(not(target_os = "linux"))]
+    let initial_url = Url::parse(WHATSAPP_WEB_URL)
+        .map_err(|err| format!("Invalid WhatsApp URL: {err}"))?;
     let wa_theme = parse_setting_string(settings, "appearance.whatsappTheme", "system");
     let custom_enabled = parse_setting_bool(settings, "custom.enabled", false);
     let custom_css = parse_setting_string(settings, "custom.css", "");
@@ -665,20 +802,22 @@ fn ensure_account_webview<R: Runtime>(
         "~/Downloads/Antara",
     ));
 
+    let notif_patch = notification_patch(account, settings);
     let init_script = format!(
         "{}\n{}",
-        build_init_script(account.dnd, &wa_theme, &ua, &platform),
+        build_init_script(account.dnd, &wa_theme, &ua, &platform, &notif_patch),
         build_runtime_patch_js(
             account.dnd,
             &wa_theme,
             custom_enabled,
             &custom_css,
             &custom_js,
-            media_diagnostics_enabled()
+            media_diagnostics_enabled(),
+            &notif_patch
         )
     );
 
-    let mut builder = WebviewBuilder::new(&label, WebviewUrl::External(target_url))
+    let mut builder = WebviewBuilder::new(&label, WebviewUrl::External(initial_url))
         .devtools(false)
         .data_directory(profile)
         .user_agent(&ua)
@@ -822,8 +961,265 @@ fn ensure_account_webview<R: Runtime>(
         .add_child(builder, LogicalPosition::new(0., 0.), LogicalSize::new(1., 1.))
         .map_err(|err| format!("Failed to attach WhatsApp webview for {}: {err}", account.name))?;
     apply_performance_settings(&webview, settings);
+    #[cfg(target_os = "linux")]
+    {
+        // Tauri skips loading an `about:blank` webview. Use that window to
+        // configure WebKit's notification permissions and handlers on this
+        // account's WebContext before any web process exists, then navigate.
+        configure_linux_notifications_and_navigate(&webview, app, &account.id, WHATSAPP_WEB_URL);
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        attach_notification_sound_handler(&webview, app, &account.id);
+    }
     let _ = webview.hide();
     Ok(webview)
+}
+
+fn notification_policy_for_account<R: Runtime>(
+    app: &AppHandle<R>,
+    account_id: &str,
+) -> Option<(bool, Option<String>)> {
+    let state = app.try_state::<AppState>()?;
+    let conn = state.db.lock().ok()?;
+    let settings = db::get_settings(&conn).ok()?;
+    if !parse_setting_bool(&settings, "notifications.enabled", true) {
+        return Some((false, None));
+    }
+    let account = db::get_account(&conn, account_id).ok().flatten()?;
+    if !account.enabled || account.dnd {
+        return Some((false, None));
+    }
+    Some((true, account.notification_sound))
+}
+
+#[cfg(target_os = "linux")]
+fn grant_whatsapp_notification_permissions(context: &webkit2gtk::WebContext) {
+    use webkit2gtk::{SecurityOrigin, WebContextExt};
+    let Ok(url) = Url::parse(WHATSAPP_WEB_URL) else {
+        return;
+    };
+    let Some(host) = url.host_str() else {
+        return;
+    };
+    let origin = SecurityOrigin::new(
+        url.scheme(),
+        host,
+        url.port_or_known_default().unwrap_or(443),
+    );
+    context.initialize_notification_permissions(&[&origin], &[]);
+}
+
+#[derive(Debug, Deserialize)]
+struct HostNotificationPayload {
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    body: String,
+}
+
+fn parse_host_notification(raw: &str) -> Option<(String, String)> {
+    let payload: HostNotificationPayload = serde_json::from_str(raw).ok()?;
+    if payload.kind != "notification" {
+        return None;
+    }
+    let title = if payload.title.trim().is_empty() {
+        "Antara".to_string()
+    } else {
+        payload.title
+    };
+    Some((title, payload.body))
+}
+
+#[cfg(target_os = "linux")]
+fn show_desktop_notification(title: &str, body: &str) {
+    use webkit2gtk::glib::prelude::ToVariant;
+    use webkit2gtk::{gio, glib};
+
+    let title = title.to_string();
+    let body = body.to_string();
+    // The notification service may be slow to answer; never block the GTK
+    // main thread (and with it the webview callback that triggered this).
+    std::thread::spawn(move || {
+        let result = (|| -> Result<(), String> {
+            let connection =
+                gio::bus_get_sync(gio::BusType::Session, None::<&gio::Cancellable>)
+                    .map_err(|err| format!("no session bus: {err}"))?;
+            // No `resident` hint: let alerts expire instead of accumulating.
+            // Use a HashMap directly rather than a Variant, so the D-Bus
+            // signature stays `a{sv}` instead of wrapping the dictionary in
+            // an extra variant.
+            let hints = HashMap::<String, glib::Variant>::new();
+            // An explicit timeout is required: COSMIC's notification server
+            // treats -1 as persistent and can stop presenting later toasts,
+            // while other servers cap overly long timeouts to their default.
+            let expire_timeout_ms = 5000i32;
+            let params = (
+                "Antara",
+                0u32,
+                "",
+                title.as_str(),
+                body.as_str(),
+                Vec::<String>::new(),
+                hints,
+                expire_timeout_ms,
+            )
+                .to_variant();
+            connection
+                .call_sync(
+                    Some("org.freedesktop.Notifications"),
+                    "/org/freedesktop/Notifications",
+                    "org.freedesktop.Notifications",
+                    "Notify",
+                    Some(&params),
+                    None,
+                    gio::DBusCallFlags::NONE,
+                    5000,
+                    None::<&gio::Cancellable>,
+                )
+                .map_err(|err| format!("Notify failed: {err}"))?;
+            Ok(())
+        })();
+        if let Err(err) = result {
+            log::warn!("failed to show desktop notification: {err}");
+        }
+    });
+}
+
+/// Applies the account's notification policy and, when allowed, displays the
+/// desktop notification through the host notification service and emits the
+/// per-account tone event. Returns true when the notification was handled
+/// (shown or deliberately suppressed).
+fn handle_host_notification<R: Runtime>(
+    app: &AppHandle<R>,
+    account_id: &str,
+    title: &str,
+    body: &str,
+) -> bool {
+    match notification_policy_for_account(app, account_id) {
+        Some((true, sound)) => {
+            #[cfg(target_os = "linux")]
+            show_desktop_notification(title, body);
+            #[cfg(not(target_os = "linux"))]
+            let _ = (title, body);
+            if let Some(sound) = sound {
+                let _ = app.emit_to(
+                    "shell",
+                    "antara://notification-sound",
+                    NotificationSoundPayload {
+                        account_id: account_id.to_string(),
+                        sound,
+                    },
+                );
+            }
+            true
+        }
+        // Even if the account could not be looked up, keep WebKitGTK's own
+        // notification path suppressed on Linux so notifications never bypass
+        // Antara's masking/policy.
+        Some((false, _)) | None => true,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn configure_linux_notifications_and_navigate<R: Runtime>(
+    webview: &Webview<R>,
+    app: &AppHandle<R>,
+    account_id: &str,
+    start_url: &str,
+) {
+    use webkit2gtk::{UserContentManagerExt, WebContextExt, WebViewExt};
+
+    let sound_app = app.clone();
+    let sound_account_id = account_id.to_string();
+    let url = start_url.to_string();
+    let result = webview.with_webview(move |platform| {
+        let wk = platform.inner();
+        if let Some(context) = wk.context() {
+            context.connect_initialize_notification_permissions(|context| {
+                grant_whatsapp_notification_permissions(context);
+            });
+            grant_whatsapp_notification_permissions(&context);
+        }
+
+        // Service-worker notifications don't trigger WebKitGTK's
+        // `show-notification` signal, so the injected ServiceWorkerRegistration
+        // wrapper reports them through this private script bridge instead.
+        if let Some(contents) = wk.user_content_manager() {
+            if !contents.register_script_message_handler("antara") {
+                log::warn!("failed to register Antara script message handler");
+            }
+            let app = sound_app.clone();
+            let account_id = sound_account_id.clone();
+            contents.connect_script_message_received(Some("antara"), move |_contents, result| {
+                let Some(value) = result.js_value() else {
+                    return;
+                };
+                let raw = value.to_string();
+                if let Some((title, body)) = parse_host_notification(&raw) {
+                    let _ = handle_host_notification(&app, &account_id, &title, &body);
+                }
+            });
+        }
+
+        let app = sound_app.clone();
+        let account_id = sound_account_id.clone();
+        wk.connect_show_notification(move |_wk, notification| {
+            use webkit2gtk::NotificationExt;
+            let title = notification
+                .title()
+                .map(|value| value.to_string())
+                .unwrap_or_else(|| "Antara".into());
+            let body = notification
+                .body()
+                .map(|value| value.to_string())
+                .unwrap_or_default();
+            // Always suppress WebKitGTK's own notification path on Linux: the
+            // host applies policy/masking and shows the notification directly.
+            handle_host_notification(&app, &account_id, &title, &body)
+        });
+        wk.load_uri(&url);
+    });
+    if let Err(err) = result {
+        log::warn!("failed to configure notification handler: {err}");
+        if let Ok(url) = Url::parse(start_url) {
+            let _ = webview.navigate(url);
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn attach_notification_sound_handler<R: Runtime>(
+    _webview: &Webview<R>,
+    _app: &AppHandle<R>,
+    _account_id: &str,
+) {
+}
+
+/// Re-evaluate the runtime patch for one account after its settings changed.
+pub fn refresh_account_runtime<R: Runtime>(app: &AppHandle<R>, account_id: &str) {
+    let Some(webview) = app.get_webview(&webview_label(account_id)) else {
+        return;
+    };
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    let (account, settings) = {
+        let Ok(conn) = state.db.lock() else {
+            return;
+        };
+        let account = db::get_account(&conn, account_id).ok().flatten();
+        let settings = db::get_settings(&conn).ok();
+        (account, settings)
+    };
+    let (Some(account), Some(settings)) = (account, settings) else {
+        return;
+    };
+    if let Err(err) = apply_runtime_to_webview(&webview, &account, &settings) {
+        log::warn!("failed to refresh runtime for account {account_id}: {err}");
+    }
 }
 
 fn apply_zoom_to_webview<R: Runtime>(wv: &Webview<R>, settings: &HashMap<String, String>) {
@@ -895,6 +1291,7 @@ fn apply_runtime_to_webview<R: Runtime>(
     let custom_css = parse_setting_string(settings, "custom.css", "");
     let custom_js = parse_setting_string(settings, "custom.js", "");
 
+    let notif_patch = notification_patch(account, settings);
     let js = build_runtime_patch_js(
         account.dnd,
         &wa_theme,
@@ -902,6 +1299,7 @@ fn apply_runtime_to_webview<R: Runtime>(
         &custom_css,
         &custom_js,
         media_diagnostics_enabled(),
+        &notif_patch,
     );
     wv.eval(&js)
         .map_err(|err| format!("Failed to update WhatsApp webview script: {err}"))?;
@@ -1256,7 +1654,7 @@ mod tests {
     #[test]
     fn init_script_overrides_navigator_identity() {
         let ua = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-        let script = build_init_script(false, "dark", ua, "Linux x86_64");
+        let script = build_init_script(false, "dark", ua, "Linux x86_64", &NotificationPatch::default());
         assert!(script.contains("antaraPatchNavigator(\"userAgent\", antaraUA)"));
         assert!(script.contains("antaraPatchNavigator(\"platform\", antaraPlatform)"));
         assert!(script.contains("Chrome/131.0.0.0"));
@@ -1266,14 +1664,14 @@ mod tests {
     #[test]
     fn escapes_user_agent_in_init_script() {
         let ua = "Custom \"UA\" \\ test";
-        let script = build_init_script(false, "system", ua, "Linux x86_64");
+        let script = build_init_script(false, "system", ua, "Linux x86_64", &NotificationPatch::default());
         assert!(script.contains(r#"var antaraUA = "Custom \"UA\" \\ test";"#));
     }
 
     #[test]
     fn init_script_restores_video_volume_overwritten_by_system() {
         let ua = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-        let script = build_init_script(false, "system", ua, "Linux x86_64");
+        let script = build_init_script(false, "system", ua, "Linux x86_64", &NotificationPatch::default());
         assert!(script.contains("antaraRestoreVideoVolume"));
         assert!(script.contains("volumechange"));
         assert!(script.contains("HTMLMediaElement.prototype"));
@@ -1282,26 +1680,85 @@ mod tests {
     #[test]
     fn init_script_exposes_media_pause_helper() {
         let ua = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-        let script = build_init_script(false, "system", ua, "Linux x86_64");
+        let script = build_init_script(false, "system", ua, "Linux x86_64", &NotificationPatch::default());
         assert!(script.contains("__antaraPauseMedia"));
         assert!(script.contains("video, audio"));
     }
 
     #[test]
     fn runtime_patch_drops_rounded_clip_while_video_plays() {
-        let script = build_runtime_patch_js(false, "system", false, "", "", false);
+        let script = build_runtime_patch_js(false, "system", false, "", "", false, &NotificationPatch::default());
         assert!(script.contains("antara-video-active"));
         assert!(script.contains("clip-path: none"));
         assert!(script.contains("__ANTARA_MEDIA_FRAME_PATCHED__"));
     }
 
     #[test]
+    fn init_script_gates_notifications_and_masks_names() {
+        let ua = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+        let patch = NotificationPatch {
+            enabled: false,
+            hide_names: true,
+            label: "Kantor \"A\"".into(),
+            sound_override: true,
+        };
+        let script = build_init_script(false, "system", ua, "Linux x86_64", &patch);
+        assert!(script.contains("window.__ANTARA_NOTIFICATIONS_ENABLED__ = false;"));
+        assert!(script.contains("window.__ANTARA_HIDE_NAMES__ = true;"));
+        assert!(script.contains("window.__ANTARA_SOUND_OVERRIDE__ = true;"));
+        assert!(script.contains("ServiceWorkerRegistration"));
+        assert!(script.contains("showNotification"));
+        assert!(script.contains("window.__ANTARA_SW_NOTIFICATION_PATCHED__"));
+        assert!(script.contains("window.webkit.messageHandlers.antara"));
+        assert!(script.contains("notification-sound"));
+        assert!(script.contains(r#"window.__ANTARA_ACCOUNT_LABEL__ = "Kantor \"A\"";"#));
+        assert!(script.contains("notifOptions.silent = true"));
+        assert!(script.contains(r#"notifOptions.body = "New message""#));
+        if cfg!(target_os = "linux") {
+            assert!(script.contains("window.__ANTARA_HOST_NOTIFICATIONS__ = true;"));
+            assert!(script.contains("antaraPostHostNotification"));
+        }
+
+        let runtime = build_runtime_patch_js(
+            false,
+            "system",
+            false,
+            "",
+            "",
+            false,
+            &patch,
+        );
+        assert!(runtime.contains("window.__ANTARA_NOTIFICATIONS_ENABLED__ = false;"));
+        assert!(runtime.contains("window.__ANTARA_HIDE_NAMES__ = true;"));
+        assert!(runtime.contains("window.__ANTARA_SOUND_OVERRIDE__ = true;"));
+    }
+
+    #[test]
+    fn parses_service_worker_host_notification_payload() {
+        assert_eq!(
+            parse_host_notification(
+                r#"{"type":"notification","title":"Personal","body":"New message"}"#
+            ),
+            Some(("Personal".into(), "New message".into()))
+        );
+        assert_eq!(
+            parse_host_notification(r#"{"type":"notification","title":"","body":"Halo"}"#),
+            Some(("Antara".into(), "Halo".into()))
+        );
+        assert_eq!(parse_host_notification("notification-sound"), None);
+        assert_eq!(
+            parse_host_notification(r#"{"type":"other","title":"Ignore"}"#),
+            None
+        );
+    }
+
+    #[test]
     fn media_diagnostics_are_opt_in() {
-        let without = build_runtime_patch_js(false, "system", false, "", "", false);
+        let without = build_runtime_patch_js(false, "system", false, "", "", false, &NotificationPatch::default());
         assert!(!without.contains("__ANTARA_MEDIA_DIAG__"));
         assert!(!without.contains("ANTARA-DIAG"));
 
-        let with = build_runtime_patch_js(false, "system", false, "", "", true);
+        let with = build_runtime_patch_js(false, "system", false, "", "", true, &NotificationPatch::default());
         assert!(with.contains("__ANTARA_MEDIA_DIAG__"));
     }
 

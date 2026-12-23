@@ -10,7 +10,6 @@ import {
 import type { Account } from "../types";
 import { TAURI_RUNTIME } from "../lib/api";
 import type { StageBounds, WhatsappLoadStatus } from "../lib/api";
-import { cn } from "../lib/utils";
 import { Avatar } from "../components/Avatar";
 import { ChatPreview } from "../components/ChatPreview";
 import { Button } from "../components/ui";
@@ -285,45 +284,44 @@ export function WorkspaceView({
       className="w-full h-full min-w-0 min-h-0 p-0"
       aria-label={`WhatsApp Web — ${account.name}`}
     >
+
       {TAURI_RUNTIME ? (
         <div
           ref={hostRef}
-          className={cn(
-            "flex-1 grid place-items-center min-h-[320px] border border-hairline rounded-wash bg-bone p-6",
-            "w-full h-full border-0 rounded-cards overflow-hidden",
-          )}
+          className="flex-1 grid place-items-center min-h-80 w-full h-full border-0 rounded-cards bg-bone overflow-hidden p-6"
           aria-label={`Live WhatsApp Web container for ${account.name}`}
-        >
+          >
           {dialogOpen ? (
-            <p className="m-0 text-[13px] leading-[1.5] text-ash text-center">
+            <p className="m-0 text-[13px] leading-normal text-ash text-center">
               WhatsApp Web paused while dialog is open.
             </p>
-          ) : loadStatus === "loading" ? (
+          ) : (
             <div
               className="flex flex-col items-center gap-3"
               role="status"
               aria-live="polite"
-            >
+              >
               <span
                 className="relative grid place-items-center w-11 h-11"
                 aria-hidden="true"
-              >
+                >
                 <span className="absolute inset-0 rounded-full border border-hairline" />
-                <span className="absolute w-8 h-8 rounded-full border border-ink/70 opacity-0 motion-safe:animate-circle-pulse" />
-                <span
-                  className="absolute w-8 h-8 rounded-full border border-ink/70 opacity-0 motion-safe:animate-circle-pulse"
-                  style={{ animationDelay: "-900ms" }}
-                />
+
+                {[0, 1].map((i) => (
+                  <span
+                    key={i}
+                    className="absolute w-8 h-8 rounded-full border border-ink/70 opacity-0 motion-safe:animate-circle-pulse"
+                    style={{ animationDelay: `${i * -900}ms` }}
+                    />
+                ))}
+
                 <span className="relative w-2.5 h-2.5 rounded-full bg-yellow" />
               </span>
-              <p className="m-0 text-[13px] leading-[1.5] text-ash text-center">
-                Connecting
+
+              <p className="m-0 text-[13px] leading-normal text-ash text-center">
+                {loadStatus === "loading" ? "Connecting" : "Connecting"}
               </p>
             </div>
-          ) : (
-            <p className="m-0 text-[13px] leading-[1.5] text-ash text-center">
-              WhatsApp Web active in isolated WebKitGTK profile #{account.sortOrder}.
-            </p>
           )}
         </div>
       ) : (

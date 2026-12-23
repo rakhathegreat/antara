@@ -11,7 +11,7 @@ use tauri::{Emitter, LogicalPosition, LogicalSize, Manager, WebviewBuilder, Webv
 mod db;
 mod whatsapp;
 
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 pub struct AppState {
     pub db: Mutex<Connection>,
@@ -46,6 +46,8 @@ pub struct UpdateAccountInput {
     pub enabled: bool,
     pub dnd: bool,
     pub user_agent: Option<String>,
+    #[serde(default)]
+    pub notification_sound: Option<String>,
 }
 
 fn with_db<T>(
@@ -118,6 +120,7 @@ fn update_account(
             input.enabled,
             input.dnd,
             input.user_agent.as_deref(),
+            input.notification_sound.as_deref(),
         )
     })?;
     let updated_ua = updated
@@ -135,6 +138,10 @@ fn update_account(
             let _ = wv.close();
         }
     }
+
+    // The notification patch reads the sound override to silence the OS
+    // notification sound when Antara plays its own tone.
+    whatsapp::refresh_account_runtime(&app, &input.id);
 
     Ok(updated)
 }
@@ -221,13 +228,29 @@ pub fn run() {
                 .visible(!minimize_on_start)
                 .build()?;
 
-            main_window.add_child(
+            let shell = main_window.add_child(
                 WebviewBuilder::new("shell", WebviewUrl::App("index.html".into()))
                     .devtools(false)
                     .auto_resize(),
                 LogicalPosition::new(0.0, 0.0),
                 LogicalSize::new(1100.0, 720.0),
             )?;
+
+            // Per-account notification tones play from the shell webview. Allow
+            // playback without a fresh user gesture so a message arriving while
+            // the window is hidden to the tray is still audible.
+            #[cfg(target_os = "linux")]
+            {
+                use webkit2gtk::{SettingsExt, WebViewExt};
+                let _ = shell.with_webview(|platform| {
+                    let webview = platform.inner();
+                    if let Some(settings) = webview.settings() {
+                        settings.set_media_playback_requires_user_gesture(false);
+                    }
+                });
+            }
+            #[cfg(not(target_os = "linux"))]
+            let _ = &shell;
 
             // System tray menu (TRY-01 / TRY-02)
             let show_item = MenuItem::with_id(app, "tray-show", "Show Antara", true, None::<&str>)?;

@@ -9,10 +9,16 @@ import {
   Keyboard,
   Languages,
   Palette,
+  Play,
   ShieldCheck,
 } from "lucide-react";
-import type { AppInfo, SettingsMap } from "../types";
+import type { Account, AppInfo, SettingsMap } from "../types";
 import { DEFAULT_SETTINGS, SHORTCUTS } from "../lib/presets";
+import {
+  NOTIFICATION_SOUND_OPTIONS,
+  isNotificationSoundId,
+  playNotificationSound,
+} from "../lib/sounds";
 import { cn } from "../lib/utils";
 import { Brand } from "../components/Brand";
 import { inputClassName } from "../components/primitives/input";
@@ -74,7 +80,9 @@ const SECTION_HEAD: Record<SectionId, { title: string; description: string }> = 
 
 type SettingsViewProps = {
   settings: SettingsMap;
+  accounts: Account[];
   onChange: (key: string, value: unknown) => void;
+  onAccountSoundChange: (account: Account, sound: string | null) => Promise<void>;
   onNotify: (message: string) => void;
   appInfo: AppInfo | null;
 };
@@ -219,7 +227,9 @@ const PANEL_NOTE =
 
 export function SettingsView({
   settings,
+  accounts,
   onChange,
+  onAccountSoundChange,
   onNotify,
   appInfo,
 }: SettingsViewProps) {
@@ -364,11 +374,74 @@ export function SettingsView({
                 onChange={(value) => onChange("notifications.hideNames", value)}
               />
             </SettingRow>
+            <div className="py-[14px] border-b border-hairline">
+              <p className="m-0 text-sm leading-[1.4] font-normal text-ink">
+                Sound per account
+              </p>
+              <p className="mt-1 mb-0 max-w-[52ch] text-[13px] leading-normal text-ash">
+                Antara plays the chosen tone when a WhatsApp notification arrives. Turn
+                off notification sounds inside WhatsApp Web for that account to avoid
+                hearing two tones.
+              </p>
+              <div className="flex flex-col gap-2 mt-3">
+                {accounts.length === 0 && (
+                  <p className="m-0 text-[13px] leading-normal text-ash">
+                    Add an account to assign a notification tone.
+                  </p>
+                )}
+                {accounts.map((account) => {
+                  const selected = isNotificationSoundId(account.notificationSound)
+                    ? account.notificationSound
+                    : "default";
+                  const notificationsEnabled = bool("notifications.enabled");
+                  return (
+                    <div
+                      key={account.id}
+                      className="flex items-center gap-2 flex-wrap"
+                    >
+                      <span className="min-w-0 max-w-[180px] truncate text-[13px] leading-normal text-ink">
+                        {account.name}
+                        {account.dnd && (
+                          <span className="ml-1.5 text-ash">· DND</span>
+                        )}
+                      </span>
+                      <Select
+                        label={`Notification sound for ${account.name}`}
+                        value={selected}
+                        disabled={!notificationsEnabled}
+                        onChange={(value) => {
+                          const next = value === "default" ? null : value;
+                          void onAccountSoundChange(account, next);
+                        }}
+                        options={[
+                          { value: "default", label: "WhatsApp default" },
+                          ...NOTIFICATION_SOUND_OPTIONS.map((option) => ({
+                            value: option.id,
+                            label: option.label,
+                          })),
+                        ]}
+                      />
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        icon={<Play size={14} aria-hidden="true" />}
+                        aria-label={`Preview sound for ${account.name}`}
+                        disabled={!notificationsEnabled || selected === "default"}
+                        onClick={() => playNotificationSound(selected)}
+                      >
+                        Preview
+                      </Button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
             <p className={PANEL_NOTE}>
               <Bell size={16} aria-hidden="true" />
               <span>
-                Accounts in Do Not Disturb mode won&apos;t show notifications. Sound alerts
-                still follow settings inside WhatsApp Web.
+                Accounts in Do Not Disturb mode won&apos;t show notifications or play a
+                tone. Without a tone override, sounds follow settings inside WhatsApp
+                Web.
               </span>
             </p>
           </>

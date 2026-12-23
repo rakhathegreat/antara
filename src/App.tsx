@@ -17,6 +17,7 @@ import {
 } from "./lib/api";
 import type { StageBounds, WhatsappLoadStatus } from "./lib/api";
 import { DEFAULT_SETTINGS } from "./lib/presets";
+import { playNotificationSound, primeNotificationSounds } from "./lib/sounds";
 import { cn } from "./lib/utils";
 import { AccountDialog } from "./components/AccountDialog";
 import { ConfirmDialog } from "./components/ConfirmDialog";
@@ -53,6 +54,8 @@ const WHATSAPP_RUNTIME_SETTING_KEYS = new Set([
   "custom.enabled",
   "custom.css",
   "custom.js",
+  "notifications.enabled",
+  "notifications.hideNames",
   "performance.hardwareAcceleration",
   "performance.preset",
   "performance.cacheModel",
@@ -201,6 +204,10 @@ export default function App() {
   }, [loadAll]);
 
   useEffect(() => {
+    primeNotificationSounds();
+  }, []);
+
+  useEffect(() => {
     let dispose: (() => void) | undefined;
     void listenWhatsappEvents({
       onUnread: (id, unread) => {
@@ -224,6 +231,9 @@ export default function App() {
       },
       onOpenSettings: () => {
         setView("settings");
+      },
+      onNotificationSound: ({ sound }) => {
+        playNotificationSound(sound);
       },
     }).then((unsub) => {
       dispose = unsub;
@@ -643,7 +653,11 @@ export default function App() {
         {view === "settings" && (
           <SettingsView
             settings={settings}
+            accounts={accounts}
             onChange={handleSettingChange}
+            onAccountSoundChange={(account, sound) =>
+              quickUpdate(account, { notificationSound: sound })
+            }
             onNotify={showToast}
             appInfo={appInfo}
           />

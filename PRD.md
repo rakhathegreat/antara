@@ -192,6 +192,7 @@ Prioritas: **W** = wajib untuk 1.0, **S** = sebaiknya ada, deferensi hanya jika 
 | NTF-04 | Opsi sembunyikan nama pengirim/pesan di notifikasi | S |
 | NTF-05 | Klik notifikasi membuka window aplikasi dan mengaktifkan akun asal | W |
 | NTF-06 | Menutup notifikasi saat aplikasi keluar | W |
+| NTF-07 | Nada notifikasi bawaan per akun (mengikuti WhatsApp atau Chime/Ping/Drop) | S |
 | NTF-07 | Notifikasi akun yang di-DND tidak ditampilkan (suara tetap dikendalikan WhatsApp Web) | W |
 | NTF-08 | Batas/rate-limit dan pembersihan notifikasi kedaluwarsa agar tidak menumpuk | S |
 

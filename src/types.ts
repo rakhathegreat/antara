@@ -6,6 +6,7 @@ export type Account = {
   enabled: boolean;
   dnd: boolean;
   userAgent: string | null;
+  notificationSound: string | null;
   sortOrder: number;
   createdAt: string;
   updatedAt: string;
