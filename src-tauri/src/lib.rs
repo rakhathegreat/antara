@@ -1,0 +1,307 @@
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use rusqlite::Connection;
+use serde::{Deserialize, Serialize};
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::TrayIconBuilder;
+use tauri::{Emitter, LogicalPosition, LogicalSize, Manager, WebviewBuilder, WebviewUrl, Window, WindowEvent};
+
+mod db;
+mod whatsapp;
+
+pub const SCHEMA_VERSION: i64 = 1;
+
+pub struct AppState {
+    pub db: Mutex<Connection>,
+    pub data_dir: PathBuf,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppInfo {
+    pub name: String,
+    pub version: String,
+    pub data_dir: String,
+    pub schema_version: i64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateAccountInput {
+    pub name: String,
+    pub icon: Option<String>,
+    pub icon_kind: Option<String>,
+    pub user_agent: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateAccountInput {
+    pub id: String,
+    pub name: String,
+    pub icon: Option<String>,
+    pub icon_kind: String,
+    pub enabled: bool,
+    pub dnd: bool,
+    pub user_agent: Option<String>,
+}
+
+fn with_db<T>(
+    state: &tauri::State<'_, AppState>,
+    f: impl FnOnce(&Connection) -> Result<T, db::DbError>,
+) -> Result<T, String> {
+    let conn = state
+        .db
+        .lock()
+        .map_err(|_| "Database is currently unavailable".to_string())?;
+    f(&conn).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn get_app_info(state: tauri::State<'_, AppState>) -> AppInfo {
+    let schema_version = state
+        .db
+        .lock()
+        .ok()
+        .and_then(|conn| db::schema_version(&conn).ok())
+        .unwrap_or(0);
+
+    AppInfo {
+        name: "Antara".into(),
+        version: env!("CARGO_PKG_VERSION").into(),
+        data_dir: state.data_dir.display().to_string(),
+        schema_version,
+    }
+}
+
+#[tauri::command]
+fn list_accounts(state: tauri::State<'_, AppState>) -> Result<Vec<db::Account>, String> {
+    with_db(&state, db::list_accounts)
+}
+
+#[tauri::command]
+fn create_account(
+    state: tauri::State<'_, AppState>,
+    input: CreateAccountInput,
+) -> Result<db::Account, String> {
+    let icon_kind = input.icon_kind.as_deref().unwrap_or("preset");
+    with_db(&state, |conn| {
+        db::create_account(
+            conn,
+            &input.name,
+            input.icon.as_deref(),
+            icon_kind,
+            input.user_agent.as_deref(),
+        )
+    })
+}
+
+#[tauri::command]
+fn update_account(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    input: UpdateAccountInput,
+) -> Result<db::Account, String> {
+    let previous_ua = with_db(&state, |conn| db::get_account(conn, &input.id))?
+        .and_then(|account| account.user_agent)
+        .map(|ua| ua.trim().to_string())
+        .filter(|ua| !ua.is_empty());
+    let updated = with_db(&state, |conn| {
+        db::update_account(
+            conn,
+            &input.id,
+            &input.name,
+            input.icon.as_deref(),
+            &input.icon_kind,
+            input.enabled,
+            input.dnd,
+            input.user_agent.as_deref(),
+        )
+    })?;
+    let updated_ua = updated
+        .user_agent
+        .as_deref()
+        .map(str::trim)
+        .filter(|ua| !ua.is_empty())
+        .map(str::to_string);
+
+    // The user agent is applied through the webview's initialization script,
+    // so recreate the child webview when an account's UA override changes.
+    if previous_ua != updated_ua {
+        if let Some(wv) = app.get_webview(&whatsapp::webview_label(&input.id)) {
+            let _ = wv.hide();
+            let _ = wv.close();
+        }
+    }
+
+    Ok(updated)
+}
+
+#[tauri::command]
+fn delete_account(
+    state: tauri::State<'_, AppState>,
+    app: tauri::AppHandle,
+    id: String,
+) -> Result<(), String> {
+    if let Some(wv) = app.get_webview(&whatsapp::webview_label(&id)) {
+        let _ = wv.hide();
+        let _ = wv.close();
+    }
+    with_db(&state, |conn| db::delete_account(conn, &id))?;
+    whatsapp::remove_profile_dir(&state.data_dir, &id);
+    Ok(())
+}
+
+#[tauri::command]
+fn get_settings(state: tauri::State<'_, AppState>) -> Result<HashMap<String, String>, String> {
+    with_db(&state, db::get_settings)
+}
+
+#[tauri::command]
+fn set_setting(state: tauri::State<'_, AppState>, key: String, value: String) -> Result<(), String> {
+    with_db(&state, |conn| db::set_setting(conn, &key, &value))
+}
+
+fn init_db(data_dir: &Path) -> Result<Connection, db::DbError> {
+    std::fs::create_dir_all(data_dir)?;
+    db::open(&data_dir.join("accounts.db"))
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    // Media diagnostics are opt-in (ANTARA_MEDIA_DIAG=1). Per-frame GStreamer
+    // debug logging is expensive enough to cause video stutter on its own.
+    #[cfg(debug_assertions)]
+    {
+        if std::env::var_os("ANTARA_MEDIA_DIAG")
+            .map(|value| value != "0")
+            .unwrap_or(false)
+        {
+            let dir = Path::new("/tmp/opencode/antara-media");
+            let _ = std::fs::create_dir_all(dir);
+            if std::env::var_os("GST_DEBUG").is_none() {
+                std::env::set_var("GST_DEBUG", "3,webkit*:5");
+                std::env::set_var("GST_DEBUG_NO_COLOR", "1");
+                std::env::set_var("GST_DEBUG_FILE", dir.join("gst.log"));
+            }
+        }
+    }
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+
+    tauri::Builder::default()
+        .setup(|app| {
+            let data_dir = app.path().app_data_dir()?;
+            let conn = init_db(&data_dir).map_err(|err| {
+                log::error!("failed to initialise database: {err}");
+                Box::<dyn std::error::Error>::from(err)
+            })?;
+
+            let close_to_tray_conn = conn;
+            let minimize_on_start = db::get_settings(&close_to_tray_conn)
+                .ok()
+                .and_then(|s| s.get("appearance.startMinimized").cloned())
+                .and_then(|raw| serde_json::from_str::<bool>(&raw).ok())
+                .unwrap_or(false);
+
+            app.manage(AppState {
+                db: Mutex::new(close_to_tray_conn),
+                data_dir,
+            });
+
+            // Build parent window without a root webview so shell + isolated WhatsApp
+            // Web child webviews can share the window safely via Window::add_child.
+            let main_window = Window::builder(app, "main")
+                .title("Antara")
+                .inner_size(1100.0, 720.0)
+                .min_inner_size(800.0, 560.0)
+                .resizable(true)
+                .decorations(false)
+                .visible(!minimize_on_start)
+                .build()?;
+
+            main_window.add_child(
+                WebviewBuilder::new("shell", WebviewUrl::App("index.html".into()))
+                    .devtools(false)
+                    .auto_resize(),
+                LogicalPosition::new(0.0, 0.0),
+                LogicalSize::new(1100.0, 720.0),
+            )?;
+
+            // System tray menu (TRY-01 / TRY-02)
+            let show_item = MenuItem::with_id(app, "tray-show", "Show Antara", true, None::<&str>)?;
+            let settings_item =
+                MenuItem::with_id(app, "tray-settings", "Settings", true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(app, "tray-quit", "Quit Antara", true, None::<&str>)?;
+            let tray_menu = Menu::with_items(app, &[&show_item, &settings_item, &quit_item])?;
+
+            let mut tray_builder = TrayIconBuilder::with_id("antara-tray")
+                .menu(&tray_menu)
+                .tooltip("Antara");
+            if let Some(icon) = app.default_window_icon() {
+                tray_builder = tray_builder.icon(icon.clone());
+            }
+            tray_builder
+                .on_menu_event(|app_handle, event| match event.id.as_ref() {
+                    "tray-show" => {
+                        if let Some(win) = app_handle.get_window("main") {
+                            let _ = win.show();
+                            let _ = win.set_focus();
+                        }
+                    }
+                    "tray-settings" => {
+                        if let Some(win) = app_handle.get_window("main") {
+                            let _ = win.show();
+                            let _ = win.set_focus();
+                        }
+                        let _ = app_handle.emit_to("shell", "antara://open-settings", ());
+                    }
+                    "tray-quit" => {
+                        app_handle.exit(0);
+                    }
+                    _ => {}
+                })
+                .build(app)?;
+
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if window.label() != "main" {
+                return;
+            }
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let hide_to_tray = if let Some(state) = window.try_state::<AppState>() {
+                    state
+                        .db
+                        .lock()
+                        .ok()
+                        .and_then(|conn| db::get_settings(&conn).ok())
+                        .and_then(|s| s.get("appearance.closeToTray").cloned())
+                        .and_then(|raw| serde_json::from_str::<bool>(&raw).ok())
+                        .unwrap_or(true)
+                } else {
+                    true
+                };
+                if hide_to_tray {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_app_info,
+            list_accounts,
+            create_account,
+            update_account,
+            delete_account,
+            get_settings,
+            set_setting,
+            whatsapp::sync_whatsapp_views,
+            whatsapp::reload_whatsapp_account,
+            whatsapp::open_whatsapp_chat,
+            whatsapp::apply_whatsapp_customization,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Antara");
+}

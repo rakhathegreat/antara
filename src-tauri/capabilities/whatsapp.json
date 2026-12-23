@@ -1,0 +1,10 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "whatsapp-isolated",
+  "description": "Isolated capability for remote WhatsApp Web child webviews (zero privileged core permissions)",
+  "webviews": ["wa-*"],
+  "remote": {
+    "urls": ["https://web.whatsapp.com/*"]
+  },
+  "permissions": []
+}

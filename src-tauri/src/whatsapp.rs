@@ -1,0 +1,1320 @@
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Mutex, OnceLock};
+
+use serde::{Deserialize, Serialize};
+use tauri::webview::{DownloadEvent, NewWindowResponse, PageLoadEvent, PermissionKind, PermissionResponse};
+use tauri::{
+    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Rect, Runtime, Url, Webview,
+    WebviewBuilder, WebviewUrl, Window,
+};
+
+use crate::{db, AppState};
+
+pub const WHATSAPP_WEB_URL: &str = "https://web.whatsapp.com";
+
+// WhatsApp Web rejects bare WebKitGTK UA strings on initial load; provide a
+// standard Linux desktop browser UA unless the user specifies an override.
+const CHROME_DESKTOP_VERSION: &str = "131.0.0.0";
+
+fn device_arch_for_ua() -> &'static str {
+    match std::env::consts::ARCH {
+        "x86_64" => "x86_64",
+        "x86" => "i686",
+        "aarch64" => "aarch64",
+        "arm" => "armv7l",
+        other => other,
+    }
+}
+
+fn device_platform() -> String {
+    format!("Linux {}", device_arch_for_ua())
+}
+
+fn default_desktop_ua() -> String {
+    format!(
+        "Mozilla/5.0 (X11; {platform}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{CHROME_DESKTOP_VERSION} Safari/537.36",
+        platform = device_platform(),
+    )
+}
+
+fn effective_user_agent(account: &db::Account) -> String {
+    account
+        .user_agent
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(default_desktop_ua)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StageBounds {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncViewsInput {
+    pub active_id: Option<String>,
+    pub visible: bool,
+    pub bounds: Option<StageBounds>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnreadEventPayload {
+    pub id: String,
+    pub unread: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoadEventPayload {
+    pub id: String,
+    pub status: &'static str,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadEventPayload {
+    pub id: String,
+    pub status: &'static str,
+    pub filename: String,
+    pub path: Option<String>,
+    pub success: Option<bool>,
+}
+
+pub fn webview_label(account_id: &str) -> String {
+    format!("wa-{account_id}")
+}
+
+/// Accounts whose WhatsApp webview is currently hidden. Kept in a process-wide
+/// set so repeated view syncs don't re-run pause scripts on every resize.
+fn hidden_accounts() -> &'static Mutex<HashSet<String>> {
+    static HIDDEN: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    HIDDEN.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+fn mark_account_hidden(account_id: &str) -> bool {
+    hidden_accounts()
+        .lock()
+        .map(|mut set| set.insert(account_id.to_string()))
+        .unwrap_or(false)
+}
+
+fn mark_account_visible(account_id: &str) {
+    if let Ok(mut set) = hidden_accounts().lock() {
+        set.remove(account_id);
+    }
+}
+
+fn is_account_hidden(account_id: &str) -> bool {
+    hidden_accounts()
+        .lock()
+        .map(|set| set.contains(account_id))
+        .unwrap_or(false)
+}
+
+/// Media diagnostics are opt-in: they add a per-second JS timer, a lot of
+/// document-title churn (one UI-process round trip each time) and GStreamer
+/// DEBUG logging that is heavy enough to make video playback stutter. Only
+/// enable them when actively debugging media issues.
+fn media_diagnostics_enabled() -> bool {
+    cfg!(debug_assertions)
+        && std::env::var_os("ANTARA_MEDIA_DIAG")
+            .map(|value| value != "0")
+            .unwrap_or(false)
+}
+
+/// TEMP media diagnostics: append host-side events to a file so playback
+/// problems can be correlated with WebKit/GStreamer logs.
+fn media_debug_log(message: &str) {
+    #[cfg(debug_assertions)]
+    {
+        if !media_diagnostics_enabled() {
+            return;
+        }
+        use std::io::Write;
+        let dir = std::path::Path::new("/tmp/opencode/antara-media");
+        let _ = std::fs::create_dir_all(dir);
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("events.log"))
+        {
+            let secs = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs_f64())
+                .unwrap_or(0.0);
+            let _ = writeln!(file, "{secs:.2} {message}");
+        }
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        let _ = message;
+    }
+}
+
+fn pause_webview_media<R: Runtime>(wv: &Webview<R>) {
+    media_debug_log(&format!("pause media {}", wv.label()));
+    let _ = wv.eval(
+        "try { if (window.__antaraPauseMedia) { window.__antaraPauseMedia(); } else { document.querySelectorAll('video,audio').forEach(function (m) { try { m.pause(); } catch (e) {} }); } } catch (e) {}",
+    );
+}
+
+// Note: `webkit_website_data_manager_set_memory_pressure_settings()` only
+// configures the *network* process. There is no WebKitGTK API to set the
+// memory-pressure thresholds of WebKitGTK's web processes after the web
+// context exists, so we intentionally do not pretend to cap WebView memory.
+
+pub fn profile_dir(data_dir: &Path, account_id: &str) -> PathBuf {
+    data_dir.join("profiles").join(account_id)
+}
+
+pub fn remove_profile_dir(data_dir: &Path, account_id: &str) {
+    let dir = profile_dir(data_dir, account_id);
+    if dir.exists() {
+        if let Err(err) = std::fs::remove_dir_all(&dir) {
+            log::warn!("failed to remove profile dir {}: {err}", dir.display());
+        }
+    }
+}
+
+pub fn is_allowed_whatsapp_url(url: &Url) -> bool {
+    match url.scheme() {
+        "about" | "blob" | "data" => true,
+        "https" => match url.host_str() {
+            Some(host) => {
+                let h = host.to_ascii_lowercase();
+                h == "web.whatsapp.com"
+                    || h == "whatsapp.com"
+                    || h.ends_with(".whatsapp.com")
+                    || h.ends_with(".whatsapp.net")
+                    || h == "wa.me"
+            }
+            None => false,
+        },
+        _ => false,
+    }
+}
+
+pub fn open_external_https(url: &Url) -> Result<(), String> {
+    if url.scheme() != "https" {
+        return Err("Only HTTPS external links can be opened".into());
+    }
+    Command::new("xdg-open")
+        .arg(url.as_str())
+        .spawn()
+        .map_err(|err| format!("Failed to launch browser for link: {err}"))?;
+    Ok(())
+}
+
+pub fn parse_unread_from_title(title: &str) -> u32 {
+    let trimmed = title.trim_start();
+    if let Some(rest) = trimmed.strip_prefix('(') {
+        if let Some(end) = rest.find(')') {
+            let digits = &rest[..end];
+            if let Ok(count) = digits.trim().parse::<u32>() {
+                return count;
+            }
+        }
+    }
+    0
+}
+
+fn parse_setting_string(settings: &HashMap<String, String>, key: &str, default: &str) -> String {
+    match settings.get(key) {
+        Some(raw) => serde_json::from_str::<String>(raw).unwrap_or_else(|_| raw.clone()),
+        None => default.to_string(),
+    }
+}
+
+fn parse_setting_bool(settings: &HashMap<String, String>, key: &str, default: bool) -> bool {
+    match settings.get(key) {
+        Some(raw) => serde_json::from_str::<bool>(raw).unwrap_or(default),
+        None => default,
+    }
+}
+
+pub fn expand_user_dir(raw: &str) -> PathBuf {
+    let trimmed = raw.trim();
+    if let Some(suffix) = trimmed.strip_prefix("~/") {
+        if let Ok(home) = std::env::var("HOME") {
+            return PathBuf::from(home).join(suffix);
+        }
+    } else if trimmed == "~" {
+        if let Ok(home) = std::env::var("HOME") {
+            return PathBuf::from(home);
+        }
+    }
+    if trimmed.is_empty() {
+        if let Ok(home) = std::env::var("HOME") {
+            return PathBuf::from(home).join("Downloads").join("Antara");
+        }
+        return PathBuf::from("/tmp/antara-downloads");
+    }
+    PathBuf::from(trimmed)
+}
+
+pub fn sanitize_download_path(dir: &Path, suggested: &Path) -> PathBuf {
+    let raw_name = suggested
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("whatsapp-download");
+
+    let cleaned: String = raw_name
+        .chars()
+        .filter(|c| !matches!(c, '/' | '\\' | '\0') && !c.is_control())
+        .collect();
+    let trimmed = cleaned.trim().trim_matches('.');
+    let safe_name = if trimmed.is_empty() {
+        "whatsapp-download"
+    } else {
+        trimmed
+    };
+
+    let candidate = dir.join(safe_name);
+    if !candidate.exists() {
+        return candidate;
+    }
+
+    let path_obj = Path::new(safe_name);
+    let stem = path_obj
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("whatsapp-download");
+    let ext = path_obj.extension().and_then(|s| s.to_str());
+
+    for n in 1..10_000 {
+        let numbered = match ext {
+            Some(ext_str) if !ext_str.is_empty() => format!("{stem} ({n}).{ext_str}"),
+            _ => format!("{stem} ({n})"),
+        };
+        let next = dir.join(numbered);
+        if !next.exists() {
+            return next;
+        }
+    }
+    dir.join(safe_name)
+}
+
+fn resolve_proxy_url(settings: &HashMap<String, String>) -> Option<Url> {
+    if !parse_setting_bool(settings, "privacy.proxyEnabled", false) {
+        return None;
+    }
+    let host = parse_setting_string(settings, "privacy.proxyHost", "");
+    let host = host.trim();
+    if host.is_empty() {
+        return None;
+    }
+    let proto = parse_setting_string(settings, "privacy.proxyProtocol", "socks5");
+    let scheme = if proto.eq_ignore_ascii_case("http") {
+        "http"
+    } else {
+        "socks5"
+    };
+    let port = parse_setting_string(settings, "privacy.proxyPort", "1080");
+    let port = port.trim();
+    let formatted = if port.is_empty() {
+        format!("{scheme}://{host}")
+    } else {
+        format!("{scheme}://{host}:{port}")
+    };
+    Url::parse(&formatted).ok()
+}
+
+fn build_init_script(dnd: bool, wa_theme: &str, user_agent: &str, platform: &str) -> String {
+    let theme_json = serde_json::to_string(wa_theme).unwrap_or_else(|_| "\"system\"".into());
+    let ua_json = serde_json::to_string(user_agent).unwrap_or_else(|_| "\"\"".into());
+    let platform_json = serde_json::to_string(platform).unwrap_or_else(|_| "\"\"".into());
+    format!(
+        r#"(function () {{
+  window.__ANTARA_DND__ = {dnd};
+  window.__ANTARA_THEME__ = {theme_json};
+
+  // WebKitGTK applies a site-specific quirk for whatsapp.com that forces a
+  // macOS Safari user agent in JavaScript even when WebKitSettings has a
+  // custom UA. Patch the JS-visible navigator values so WhatsApp sees the
+  // configured desktop identity (defaults to Chrome on this Linux device).
+  // Also expose a helper the host uses to pause media in hidden accounts.
+  var antaraUA = {ua_json};
+  var antaraPlatform = {platform_json};
+  var antaraAppVersion = antaraUA.indexOf("Mozilla/") === 0 ? antaraUA.slice(8) : antaraUA;
+  var antaraVendor = antaraUA.indexOf("Chrome/") !== -1 ? "Google Inc." : "Apple Computer, Inc.";
+  var antaraPatchNavigator = function (prop, value) {{
+    try {{
+      Object.defineProperty(Navigator.prototype, prop, {{
+        get: function () {{ return value; }},
+        configurable: true,
+      }});
+      return;
+    }} catch (e) {{}}
+    try {{
+      Object.defineProperty(navigator, prop, {{
+        get: function () {{ return value; }},
+        configurable: true,
+      }});
+    }} catch (e) {{}}
+  }};
+  antaraPatchNavigator("userAgent", antaraUA);
+  antaraPatchNavigator("appVersion", antaraAppVersion);
+  antaraPatchNavigator("platform", antaraPlatform);
+  antaraPatchNavigator("vendor", antaraVendor);
+
+  // WebKitGTK mirrors the GStreamer/PipeWire stream volume back into the
+  // media element's `volume`. PipeWire restores per-role stream volume, and
+  // WhatsApp's hidden metadata <video> elements deliberately set volume to 0
+  // (muted), leaving the shared "video" role stored at 0. A visible video then
+  // starts unmuted but gets its volume forced to 0 by the restored stream
+  // state, so it plays without sound. Restore the last volume explicitly set
+  // by the page whenever that external sync drops it to zero.
+  try {{
+    var antaraVolumeIntent = new WeakMap();
+    var antaraRestoringVolume = new WeakSet();
+    var antaraVolumeDesc = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "volume");
+    if (antaraVolumeDesc && antaraVolumeDesc.get && antaraVolumeDesc.set) {{
+      Object.defineProperty(HTMLMediaElement.prototype, "volume", {{
+        configurable: true,
+        enumerable: antaraVolumeDesc.enumerable,
+        get: antaraVolumeDesc.get,
+        set: function (value) {{
+          if (!antaraRestoringVolume.has(this)) {{
+            antaraVolumeIntent.set(this, value);
+          }}
+          return antaraVolumeDesc.set.call(this, value);
+        }},
+      }});
+      var antaraRestoreVideoVolume = function (el) {{
+        if (!el || el.tagName !== "VIDEO" || el.muted) return;
+        var intent = antaraVolumeIntent.get(el);
+        if (!(intent > 0) || el.volume !== 0) return;
+        antaraRestoringVolume.add(el);
+        try {{
+          el.volume = intent;
+        }} finally {{
+          antaraRestoringVolume.delete(el);
+        }}
+      }};
+      ["volumechange", "play", "playing"].forEach(function (ev) {{
+        document.addEventListener(ev, function (event) {{
+          antaraRestoreVideoVolume(event.target);
+        }}, true);
+      }});
+    }}
+  }} catch (e) {{}}
+
+  window.__antaraPauseMedia = function () {{
+    try {{
+      var media = document.querySelectorAll("video, audio");
+      for (var i = 0; i < media.length; i++) {{
+        try {{ media[i].pause(); }} catch (e) {{}}
+      }}
+    }} catch (e) {{}}
+  }};
+
+  if (!window.__ANTARA_NOTIFICATION_PATCHED__ && typeof window.Notification === "function") {{
+    window.__ANTARA_NOTIFICATION_PATCHED__ = true;
+    var NativeNotification = window.Notification;
+    var AntaraNotification = function (title, options) {{
+      if (window.__ANTARA_DND__) {{
+        return {{
+          title: title,
+          close: function () {{}},
+          addEventListener: function () {{}},
+          removeEventListener: function () {{}},
+        }};
+      }}
+      return new NativeNotification(title, options);
+    }};
+    AntaraNotification.prototype = NativeNotification.prototype;
+    Object.defineProperty(AntaraNotification, "permission", {{
+      get: function () {{
+        return NativeNotification.permission;
+      }},
+    }});
+    AntaraNotification.requestPermission = function (cb) {{
+      return NativeNotification.requestPermission(cb);
+    }};
+    window.Notification = AntaraNotification;
+  }}
+}})();"#,
+        dnd = if dnd { "true" } else { "false" },
+    )
+}
+
+// TEMP media diagnostics: reports playback state through document.title so the
+// host can append it to /tmp/opencode/antara-media/events.log. Debug builds only.
+const MEDIA_DIAG_JS: &str = r#"
+(function () {
+  if (window.__ANTARA_MEDIA_DIAG__) return;
+  window.__ANTARA_MEDIA_DIAG__ = true;
+  var lastSent = 0;
+  var send = function (msg) {
+    var now = Date.now();
+    if (now - lastSent < 200) return;
+    lastSent = now;
+    try { document.title = "ANTARA-DIAG " + msg; } catch (e) {}
+  };
+  var describe = function (v) {
+    var b = "";
+    try {
+      if (v.buffered && v.buffered.length) {
+        b = v.buffered.start(0).toFixed(1) + "-" + v.buffered.end(v.buffered.length - 1).toFixed(1);
+      }
+    } catch (e) {}
+    var q = null;
+    try { q = v.getVideoPlaybackQuality ? v.getVideoPlaybackQuality() : null; } catch (e) {}
+    return "t=" + (v.currentTime || 0).toFixed(2) + " rs=" + v.readyState + " ns=" + v.networkState +
+      " p=" + (v.paused ? 1 : 0) + " e=" + (v.error ? v.error.code : 0) +
+      " b=" + b + " drop=" + (q ? q.droppedVideoFrames : -1) +
+      " size=" + v.videoWidth + "x" + v.videoHeight +
+      " app=" + (window.__ANTARA_MSE_APPENDS__ || 0) +
+      " sb=" + (window.__ANTARA_MSE_STREAMS__ || 0) +
+      " clip=" + (document.documentElement.classList.contains("antara-video-active") ? 1 : 0) +
+      " src=" + (v.currentSrc ? String(v.currentSrc).slice(0, 14) : "-");
+  };
+  ["play", "playing", "pause", "waiting", "stalled", "error", "ended", "emptied",
+   "loadedmetadata", "canplay", "seeking", "seeked", "suspend", "abort", "durationchange",
+   "progress", "timeupdate"].forEach(function (ev) {
+    document.addEventListener(ev, function (e) {
+      var v = e.target;
+      if (!v || !v.tagName || (v.tagName !== "VIDEO" && v.tagName !== "AUDIO")) return;
+      if (ev === "timeupdate" || ev === "progress") return;
+      send("ev:" + ev + " " + (v.tagName === "VIDEO" ? "V" : "A") + " " + describe(v));
+    }, true);
+  });
+  setInterval(function () {
+    var vs = document.querySelectorAll("video");
+    for (var i = 0; i < vs.length; i++) {
+      if (!vs[i].paused) { send("tick V " + describe(vs[i])); break; }
+    }
+  }, 1000);
+  try {
+    var origPause = HTMLMediaElement.prototype.pause;
+    HTMLMediaElement.prototype.pause = function () {
+      try {
+        var stack = String((new Error()).stack || "").split("\n").slice(1, 4).join(" | ");
+        send("pauseCall " + this.tagName + " " + stack.slice(0, 150));
+      } catch (e) {}
+      return origPause.apply(this, arguments);
+    };
+  } catch (e) {}
+  try {
+    var origAdd = MediaSource.prototype.addSourceBuffer;
+    MediaSource.prototype.addSourceBuffer = function () {
+      var sb = origAdd.apply(this, arguments);
+      try {
+        window.__ANTARA_MSE_STREAMS__ = (window.__ANTARA_MSE_STREAMS__ || 0) + 1;
+        var id = window.__ANTARA_MSE_STREAMS__;
+        sb.addEventListener("error", function () { send("sbError id=" + id); });
+        sb.addEventListener("abort", function () { send("sbAbort id=" + id); });
+        sb.addEventListener("updateend", function () {
+          window.__ANTARA_MSE_APPENDS__ = (window.__ANTARA_MSE_APPENDS__ || 0) + 1;
+        });
+      } catch (e) {}
+      return sb;
+    };
+  } catch (e) {}
+})();
+"#;
+
+fn build_runtime_patch_js(
+    dnd: bool,
+    wa_theme: &str,
+    custom_enabled: bool,
+    custom_css: &str,
+    custom_js: &str,
+    media_diag: bool,
+) -> String {
+    let theme_json = serde_json::to_string(wa_theme).unwrap_or_else(|_| "\"system\"".into());
+    let css_json = serde_json::to_string(custom_css).unwrap_or_else(|_| "\"\"".into());
+    let js_json = serde_json::to_string(custom_js).unwrap_or_else(|_| "\"\"".into());
+
+    format!(
+        r#"(function () {{
+  window.__ANTARA_DND__ = {dnd};
+  var pref = {theme_json};
+  window.__ANTARA_THEME__ = pref;
+
+  try {{
+    var isDark = pref === "dark" || (pref === "system" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+    document.documentElement.style.colorScheme = isDark ? "dark" : "light";
+    if (document.body) {{
+      document.body.classList.toggle("dark", isDark);
+    }}
+  }} catch (e) {{}}
+
+  // Match the shell canvas: transparent outside the clip so the rounded
+  // backdrop shows through, and clip the page itself to the canvas radius.
+  // While a video is playing the rounded clip is temporarily dropped: clipping
+  // an ancestor forces the whole subtree through an offscreen mask every frame
+  // and makes video playback stutter on WebKitGTK.
+  var frameStyleId = "antara-frame-css";
+  var frameCss = "html, html body {{ background: transparent !important; }} html body {{ clip-path: inset(0 round 10px) !important; }} html.antara-video-active body {{ clip-path: none !important; }}";
+  var frameStyle = document.getElementById(frameStyleId);
+  if (!frameStyle) {{
+    frameStyle = document.createElement("style");
+    frameStyle.id = frameStyleId;
+    (document.head || document.documentElement).appendChild(frameStyle);
+  }}
+  if (frameStyle.textContent !== frameCss) {{
+    frameStyle.textContent = frameCss;
+  }}
+
+  try {{
+    if (!window.__ANTARA_MEDIA_FRAME_PATCHED__) {{
+      window.__ANTARA_MEDIA_FRAME_PATCHED__ = true;
+      var antaraSyncVideoClip = function () {{
+        var playing = false;
+        var videos = document.querySelectorAll("video");
+        for (var i = 0; i < videos.length; i++) {{
+          if (!videos[i].paused && !videos[i].ended) {{
+            playing = true;
+            break;
+          }}
+        }}
+        document.documentElement.classList.toggle("antara-video-active", playing);
+      }};
+      ["play", "playing", "pause", "ended", "emptied"].forEach(function (ev) {{
+        document.addEventListener(ev, function () {{
+          window.setTimeout(antaraSyncVideoClip, 0);
+        }}, true);
+      }});
+      window.setTimeout(antaraSyncVideoClip, 0);
+    }}
+  }} catch (e) {{}}
+
+  var styleId = "antara-custom-css";
+  var existing = document.getElementById(styleId);
+  if ({custom_enabled}) {{
+    var cssText = {css_json};
+    if (!existing) {{
+      existing = document.createElement("style");
+      existing.id = styleId;
+      (document.head || document.documentElement).appendChild(existing);
+    }}
+    if (existing.textContent !== cssText) {{
+      existing.textContent = cssText;
+    }}
+    var userJs = {js_json};
+    if (userJs && userJs.trim() && window.__ANTARA_LAST_JS__ !== userJs) {{
+      window.__ANTARA_LAST_JS__ = userJs;
+      try {{
+        (0, eval)(userJs);
+      }} catch (err) {{
+        console.warn("[Antara custom JS]", err);
+      }}
+    }}
+  }} else if (existing) {{
+    existing.remove();
+  }}
+  {media_diag_js}
+}})();"#,
+        dnd = if dnd { "true" } else { "false" },
+        custom_enabled = if custom_enabled { "true" } else { "false" },
+        media_diag_js = if media_diag { MEDIA_DIAG_JS } else { "" },
+    )
+}
+
+fn ensure_account_webview<R: Runtime>(
+    app: &AppHandle<R>,
+    main_window: &Window<R>,
+    account: &db::Account,
+    settings: &HashMap<String, String>,
+    data_dir: &Path,
+) -> Result<Webview<R>, String> {
+    let label = webview_label(&account.id);
+    if let Some(existing) = app.get_webview(&label) {
+        return Ok(existing);
+    }
+
+    let profile = profile_dir(data_dir, &account.id);
+    std::fs::create_dir_all(&profile)
+        .map_err(|err| format!("Failed to create profile directory: {err}"))?;
+
+    let target_url =
+        Url::parse(WHATSAPP_WEB_URL).map_err(|err| format!("Invalid WhatsApp URL: {err}"))?;
+    let wa_theme = parse_setting_string(settings, "appearance.whatsappTheme", "system");
+    let custom_enabled = parse_setting_bool(settings, "custom.enabled", false);
+    let custom_css = parse_setting_string(settings, "custom.css", "");
+    let custom_js = parse_setting_string(settings, "custom.js", "");
+
+    let ua = effective_user_agent(account);
+    let platform = device_platform();
+
+    let account_id_nav = account.id.clone();
+    let account_id_title = account.id.clone();
+    let account_id_load = account.id.clone();
+    let account_id_dl = account.id.clone();
+
+    let app_for_title = app.clone();
+    let app_for_load = app.clone();
+    let app_for_dl = app.clone();
+
+    let dl_dir = expand_user_dir(&parse_setting_string(
+        settings,
+        "downloads.directory",
+        "~/Downloads/Antara",
+    ));
+
+    let init_script = format!(
+        "{}\n{}",
+        build_init_script(account.dnd, &wa_theme, &ua, &platform),
+        build_runtime_patch_js(
+            account.dnd,
+            &wa_theme,
+            custom_enabled,
+            &custom_css,
+            &custom_js,
+            media_diagnostics_enabled()
+        )
+    );
+
+    let mut builder = WebviewBuilder::new(&label, WebviewUrl::External(target_url))
+        .devtools(false)
+        .data_directory(profile)
+        .user_agent(&ua)
+        .initialization_script(&init_script)
+        .enable_clipboard_access()
+        // Let the rounded shell canvas show through the webview corners.
+        .transparent(true);
+
+    if let Some(proxy) = resolve_proxy_url(settings) {
+        builder = builder.proxy_url(proxy);
+    }
+
+    builder = builder
+        .on_navigation(move |url| {
+            if is_allowed_whatsapp_url(url) {
+                true
+            } else {
+                let _ = open_external_https(url);
+                log::debug!("blocked navigation outside WhatsApp host for account {account_id_nav}: {url}");
+                false
+            }
+        })
+        .on_new_window(move |url, _features| {
+            if !is_allowed_whatsapp_url(&url) {
+                let _ = open_external_https(&url);
+            }
+            NewWindowResponse::Deny
+        })
+        .on_permission_request(|_wv, request| match request {
+            PermissionKind::Notifications
+            | PermissionKind::Microphone
+            | PermissionKind::Camera
+            | PermissionKind::ClipboardRead
+            | PermissionKind::DisplayCapture => PermissionResponse::Allow,
+            _ => PermissionResponse::Default,
+        })
+        .on_document_title_changed(move |_wv, title| {
+            if let Some(diag) = title.strip_prefix("ANTARA-DIAG ") {
+                media_debug_log(&format!("diag {} {diag}", _wv.label()));
+                return;
+            }
+            let unread = parse_unread_from_title(&title);
+            let _ = app_for_title.emit_to(
+                "shell",
+                "wa://unread",
+                UnreadEventPayload {
+                    id: account_id_title.clone(),
+                    unread,
+                },
+            );
+        })
+        .on_page_load(move |wv, payload| {
+            let status = match payload.event() {
+                PageLoadEvent::Started => {
+                    media_debug_log(&format!("page loading {}", wv.label()));
+                    "loading"
+                }
+                PageLoadEvent::Finished => {
+                    media_debug_log(&format!("page ready {}", wv.label()));
+                    if let Some(state) = wv.try_state::<AppState>() {
+                        if let Ok(conn) = state.db.lock() {
+                            if let (Ok(Some(acc)), Ok(s)) = (
+                                db::get_account(&conn, &account_id_load),
+                                db::get_settings(&conn),
+                            ) {
+                                let _ = apply_runtime_to_webview(&wv, &acc, &s);
+                            }
+                        }
+                    }
+                    if is_account_hidden(&account_id_load) {
+                        pause_webview_media(&wv);
+                    }
+                    "ready"
+                }
+            };
+            let _ = app_for_load.emit_to(
+                "shell",
+                "wa://load",
+                LoadEventPayload {
+                    id: account_id_load.clone(),
+                    status,
+                    url: payload.url().to_string(),
+                },
+            );
+        })
+        .on_download(move |_wv, event| {
+            match event {
+                DownloadEvent::Requested { url: _, destination } => {
+                    if let Err(err) = std::fs::create_dir_all(&dl_dir) {
+                        log::warn!("failed to create download dir {}: {err}", dl_dir.display());
+                        return false;
+                    }
+                    let target = sanitize_download_path(&dl_dir, destination);
+                    let filename = target
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("download")
+                        .to_string();
+                    *destination = target;
+                    let _ = app_for_dl.emit_to(
+                        "shell",
+                        "wa://download",
+                        DownloadEventPayload {
+                            id: account_id_dl.clone(),
+                            status: "started",
+                            filename,
+                            path: None,
+                            success: None,
+                        },
+                    );
+                }
+                DownloadEvent::Finished {
+                    url: _,
+                    path,
+                    success,
+                } => {
+                    let filename = path
+                        .as_ref()
+                        .and_then(|p| p.file_name())
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("download")
+                        .to_string();
+                    let _ = app_for_dl.emit_to(
+                        "shell",
+                        "wa://download",
+                        DownloadEventPayload {
+                            id: account_id_dl.clone(),
+                            status: "finished",
+                            filename,
+                            path: path.as_ref().map(|p| p.display().to_string()),
+                            success: Some(success),
+                        },
+                    );
+                }
+                _ => {}
+            }
+            true
+        });
+
+    let webview = main_window
+        .add_child(builder, LogicalPosition::new(0., 0.), LogicalSize::new(1., 1.))
+        .map_err(|err| format!("Failed to attach WhatsApp webview for {}: {err}", account.name))?;
+    apply_performance_settings(&webview, settings);
+    let _ = webview.hide();
+    Ok(webview)
+}
+
+fn apply_zoom_to_webview<R: Runtime>(wv: &Webview<R>, settings: &HashMap<String, String>) {
+    let zoom_pct: f64 = parse_setting_string(settings, "appearance.zoom", "100")
+        .parse()
+        .unwrap_or(100.0);
+    let scale = (zoom_pct / 100.0).clamp(0.5, 2.0);
+    let _ = wv.set_zoom(scale);
+}
+
+fn apply_performance_settings<R: Runtime>(
+    wv: &Webview<R>,
+    settings: &HashMap<String, String>,
+) {
+    #[cfg(target_os = "linux")]
+    {
+        use webkit2gtk::{
+            CacheModel, HardwareAccelerationPolicy, SettingsExt, WebContextExt, WebViewExt,
+        };
+
+        let hardware = parse_setting_bool(settings, "performance.hardwareAcceleration", true);
+        let cache_model = parse_setting_string(settings, "performance.cacheModel", "browser");
+        let use_document_cache = cache_model.eq_ignore_ascii_case("document");
+        media_debug_log(&format!(
+            "performance settings hardware={hardware} cache={cache_model}"
+        ));
+
+        if let Err(err) = wv.with_webview(move |platform| {
+            let webview = platform.inner();
+            if let Some(web_settings) = webview.settings() {
+                // OnDemand is WebKit's default: accelerate video/canvas/WebGL
+                // while leaving idle UI on the cheaper software path. Always
+                // keeps an accelerated compositor (and GPU surfaces) alive for
+                // every hidden account too.
+                web_settings.set_hardware_acceleration_policy(if hardware {
+                    HardwareAccelerationPolicy::OnDemand
+                } else {
+                    HardwareAccelerationPolicy::Never
+                });
+            }
+            if let Some(context) = webview.context() {
+                context.set_cache_model(if use_document_cache {
+                    CacheModel::DocumentViewer
+                } else {
+                    CacheModel::WebBrowser
+                });
+            }
+        }) {
+            log::warn!("failed to apply WebKit performance settings: {err}");
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (wv, settings);
+    }
+}
+
+fn apply_runtime_to_webview<R: Runtime>(
+    wv: &Webview<R>,
+    account: &db::Account,
+    settings: &HashMap<String, String>,
+) -> Result<(), String> {
+    apply_zoom_to_webview(wv, settings);
+    apply_performance_settings(wv, settings);
+
+    let wa_theme = parse_setting_string(settings, "appearance.whatsappTheme", "system");
+    let custom_enabled = parse_setting_bool(settings, "custom.enabled", false);
+    let custom_css = parse_setting_string(settings, "custom.css", "");
+    let custom_js = parse_setting_string(settings, "custom.js", "");
+
+    let js = build_runtime_patch_js(
+        account.dnd,
+        &wa_theme,
+        custom_enabled,
+        &custom_css,
+        &custom_js,
+        media_diagnostics_enabled(),
+    );
+    wv.eval(&js)
+        .map_err(|err| format!("Failed to update WhatsApp webview script: {err}"))?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn sync_whatsapp_views<R: Runtime>(
+    app: AppHandle<R>,
+    state: tauri::State<'_, AppState>,
+    input: SyncViewsInput,
+) -> Result<(), String> {
+    let (accounts, settings) = {
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| "Database is currently unavailable".to_string())?;
+        let accounts = db::list_accounts(&conn).map_err(|e| e.to_string())?;
+        let settings = db::get_settings(&conn).map_err(|e| e.to_string())?;
+        (accounts, settings)
+    };
+
+    let Some(main_window) = app.get_window("main") else {
+        return Ok(());
+    };
+
+    let enabled_ids: HashSet<String> = accounts
+        .iter()
+        .filter(|a| a.enabled)
+        .map(|a| a.id.clone())
+        .collect();
+
+    // Destroy child webviews for deleted or disabled accounts (ACC-03)
+    for (label, wv) in app.webviews() {
+        if let Some(acc_id) = label.strip_prefix("wa-") {
+            if !enabled_ids.contains(acc_id) {
+                mark_account_visible(acc_id);
+                let _ = wv.hide();
+                let _ = wv.close();
+            }
+        }
+    }
+
+    let valid_bounds = input
+        .bounds
+        .as_ref()
+        .filter(|b| b.width > 40.0 && b.height > 40.0);
+
+    for account in accounts.iter().filter(|a| a.enabled) {
+        let wv = ensure_account_webview(&app, &main_window, account, &settings, &state.data_dir)?;
+        // View sync runs on every resize/dialog change: only adjust zoom here.
+        // Scripts are applied at creation, after each page load, and by
+        // apply_whatsapp_customization when runtime settings or DND change.
+        apply_zoom_to_webview(&wv, &settings);
+
+        let should_show = input.visible
+            && input.active_id.as_deref() == Some(account.id.as_str())
+            && valid_bounds.is_some();
+
+        if should_show {
+            let was_hidden = is_account_hidden(&account.id);
+            mark_account_visible(&account.id);
+            if was_hidden {
+                media_debug_log(&format!("account {} visible", account.id));
+            }
+            if let Some(b) = valid_bounds {
+                let _ = wv.set_bounds(Rect {
+                    position: LogicalPosition::new(b.x, b.y).into(),
+                    size: LogicalSize::new(b.width, b.height).into(),
+                });
+                let _ = wv.show();
+            }
+        } else {
+            // Keep the webview connected for notifications, but stop any
+            // background video/audio decoding while the account is hidden.
+            if mark_account_hidden(&account.id) {
+                media_debug_log(&format!("account {} hidden (visible={} active={:?} bounds={})", account.id, input.visible, input.active_id, valid_bounds.is_some()));
+                pause_webview_media(&wv);
+            }
+            let _ = wv.hide();
+        }
+    }
+
+    Ok(())
+}
+
+#[tauri::command]
+pub fn reload_whatsapp_account<R: Runtime>(
+    app: AppHandle<R>,
+    id: String,
+) -> Result<(), String> {
+    let label = webview_label(&id);
+    if let Some(wv) = app.get_webview(&label) {
+        wv.reload()
+            .map_err(|err| format!("Failed to reload WhatsApp webview: {err}"))?;
+    }
+    Ok(())
+}
+
+/// Build the WhatsApp Web deep link used to open a direct chat. The message is
+/// optional and passed as the `text` query parameter so WhatsApp opens the
+/// composer with it prefilled.
+fn build_chat_url(phone: &str, message: Option<&str>) -> Result<Url, String> {
+    let digits: String = phone.chars().filter(|c| c.is_ascii_digit()).collect();
+    if digits.len() < 7 {
+        return Err("Enter a valid phone number including country code.".into());
+    }
+    let mut url = Url::parse(&format!("{WHATSAPP_WEB_URL}/send"))
+        .map_err(|err| format!("Invalid phone chat URL: {err}"))?;
+    {
+        let mut pairs = url.query_pairs_mut();
+        pairs.append_pair("phone", &digits);
+        if let Some(text) = message.map(str::trim).filter(|text| !text.is_empty()) {
+            pairs.append_pair("text", text);
+        }
+    }
+    Ok(url)
+}
+
+/// Build the script that opens a direct chat inside the already-running
+/// WhatsApp Web SPA. Navigating to `/send?...` forces a full reload, which
+/// makes the chat appear late (or only after a manual reload). Using the
+/// internal chat store opens it immediately. If WhatsApp's modules are not
+/// available (logged out, still booting, or renamed upstream) the script
+/// falls back to navigating to the deep link.
+fn build_open_chat_script(digits: &str, message: Option<&str>, url: &Url) -> String {
+    let text = message.map(str::trim).filter(|text| !text.is_empty());
+    let args = serde_json::json!({
+        "digits": digits,
+        "text": text,
+        "fallbackUrl": url.as_str(),
+    });
+    let template = r#"(function () {
+  var args = __ANTARA_OPEN_CHAT_ARGS__;
+  var digits = args.digits;
+  var text = args.text;
+  var fallbackUrl = args.fallbackUrl;
+  var sleep = function (ms) {
+    return new Promise(function (resolve) { setTimeout(resolve, ms); });
+  };
+  var req = function (name) {
+    try { return window.require ? window.require(name) : null; } catch (e) { return null; }
+  };
+  var fail = function () {
+    try { window.location.assign(fallbackUrl); } catch (e) {}
+  };
+  (async function () {
+    try {
+      var findChat = null;
+      for (var i = 0; i < 40; i++) {
+        if (typeof window.require === "function") {
+          findChat = req("WAWebFindChatAction");
+          if (findChat && findChat.findOrCreateLatestChat) break;
+        }
+        await sleep(250);
+      }
+      if (!findChat || !findChat.findOrCreateLatestChat) { fail(); return; }
+      var widFactory = req("WAWebWidFactory");
+      var cmdModule = req("WAWebCmd");
+      var cmd = cmdModule && cmdModule.Cmd;
+      if (!widFactory || !widFactory.createUserWidOrThrow || !cmd || !cmd.openChatBottom) {
+        fail();
+        return;
+      }
+      var wid = widFactory.createUserWidOrThrow(digits, "c.us");
+      var result = await findChat.findOrCreateLatestChat(wid, "newChatFlow");
+      if (!result || !result.chat) { fail(); return; }
+      var chat = result.chat;
+      var storeModule = req("WAWebChatCollection");
+      var store = storeModule && (storeModule.ChatCollection || storeModule.ChatCollectionImpl);
+      try {
+        if (store && typeof store.get === "function" && chat.id) {
+          chat = store.get(chat.id) || chat;
+        }
+      } catch (e) {}
+      var openLegacy = function () {
+        try {
+          var legacy = cmd.openChatBottom(chat);
+          if (legacy && typeof legacy.catch === "function") {
+            legacy.catch(function () { fail(); });
+          }
+        } catch (e) { fail(); }
+      };
+      try {
+        var opened = cmd.openChatBottom({ chat: chat });
+        if (opened && typeof opened.catch === "function") {
+          opened.catch(openLegacy);
+        }
+      } catch (e) {
+        openLegacy();
+      }
+      if (!text) return;
+      var applyText = function () {
+        var applied = false;
+        var composeModule = req("WAWebComposeBoxActions");
+        var compose = composeModule && (composeModule.ComposeBoxActions || composeModule.ComposeBoxActionsClass);
+        try {
+          if (typeof chat.setComposeContents === "function") {
+            chat.setComposeContents({ text: text, timestamp: Math.floor(Date.now() / 1000) });
+            applied = true;
+          }
+        } catch (e) {}
+        try {
+          if (compose && typeof compose.setTextContent === "function") {
+            compose.setTextContent(chat, text);
+            applied = true;
+          }
+        } catch (e) {}
+        if (applied) return true;
+        try {
+          var box = document.querySelector('footer div[contenteditable="true"]');
+          if (box) {
+            box.focus();
+            document.execCommand("insertText", false, text);
+            return true;
+          }
+        } catch (e) {}
+        return false;
+      };
+      var applied = applyText();
+      for (var j = 0; !applied && j < 20; j++) {
+        await sleep(250);
+        applied = applyText();
+      }
+    } catch (e) {
+      fail();
+    }
+  })();
+})();"#;
+    template.replacen("__ANTARA_OPEN_CHAT_ARGS__", &args.to_string(), 1)
+}
+
+#[tauri::command]
+pub fn open_whatsapp_chat<R: Runtime>(
+    app: AppHandle<R>,
+    id: String,
+    phone: String,
+    message: Option<String>,
+) -> Result<(), String> {
+    let digits: String = phone.chars().filter(|c| c.is_ascii_digit()).collect();
+    let url = build_chat_url(&phone, message.as_deref())?;
+    let label = webview_label(&id);
+    if let Some(wv) = app.get_webview(&label) {
+        let script = build_open_chat_script(&digits, message.as_deref(), &url);
+        if wv.eval(&script).is_err() {
+            wv.navigate(url)
+                .map_err(|err| format!("Failed to open chat for +{digits}: {err}"))?;
+        }
+    } else {
+        return Err("Account webview is not active".into());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn apply_whatsapp_customization<R: Runtime>(
+    app: AppHandle<R>,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    let (accounts, settings) = {
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| "Database is currently unavailable".to_string())?;
+        let accounts = db::list_accounts(&conn).map_err(|e| e.to_string())?;
+        let settings = db::get_settings(&conn).map_err(|e| e.to_string())?;
+        (accounts, settings)
+    };
+
+    for account in accounts.iter().filter(|a| a.enabled) {
+        if let Some(wv) = app.get_webview(&webview_label(&account.id)) {
+            let _ = apply_runtime_to_webview(&wv, account, &settings);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_whatsapp_unread_title() {
+        assert_eq!(parse_unread_from_title("WhatsApp"), 0);
+        assert_eq!(parse_unread_from_title("(3) WhatsApp"), 3);
+        assert_eq!(parse_unread_from_title("  (12) WhatsApp Web"), 12);
+        assert_eq!(parse_unread_from_title("(abc) WhatsApp"), 0);
+    }
+
+    #[test]
+    fn allows_only_whatsapp_hosts() {
+        assert!(is_allowed_whatsapp_url(
+            &Url::parse("https://web.whatsapp.com/send?phone=62812").unwrap()
+        ));
+        assert!(is_allowed_whatsapp_url(
+            &Url::parse("https://wa.me/62812").unwrap()
+        ));
+        assert!(!is_allowed_whatsapp_url(
+            &Url::parse("https://evil.example.com").unwrap()
+        ));
+        assert!(!is_allowed_whatsapp_url(
+            &Url::parse("javascript:alert(1)").unwrap()
+        ));
+    }
+
+    #[test]
+    fn builds_chat_url_with_optional_message() {
+        let plain = build_chat_url("+62 812-3456-7890", None).unwrap();
+        assert_eq!(
+            plain.as_str(),
+            "https://web.whatsapp.com/send?phone=6281234567890"
+        );
+
+        let with_text = build_chat_url("+62 812 3456 7890", Some("Hello world\nline 2")).unwrap();
+        let pairs: HashMap<_, _> = with_text.query_pairs().into_owned().collect();
+        assert_eq!(
+            pairs.get("phone").map(String::as_str),
+            Some("6281234567890")
+        );
+        assert_eq!(
+            pairs.get("text").map(String::as_str),
+            Some("Hello world\nline 2")
+        );
+
+        let blank = build_chat_url("+62 812 3456 7890", Some("   ")).unwrap();
+        assert!(blank.query_pairs().all(|(key, _)| key != "text"));
+
+        assert!(build_chat_url("123", Some("hi")).is_err());
+    }
+
+    #[test]
+    fn open_chat_script_escapes_message() {
+        let message = "Hi \"there\"\n\\ bye";
+        let url = build_chat_url("+62 812 3456 7890", Some(message)).unwrap();
+        let script = build_open_chat_script("6281234567890", Some(message), &url);
+        assert!(script.contains("findOrCreateLatestChat"));
+        assert!(script.contains(r#""digits":"6281234567890""#));
+        assert!(!script.contains("__ANTARA_OPEN_CHAT_ARGS__"));
+        assert!(script.contains(r#""text":"Hi \"there\"\n\\ bye""#));
+    }
+
+    #[test]
+    fn default_desktop_user_agent_matches_device() {
+        let ua = default_desktop_ua();
+        let platform = device_platform();
+        assert!(ua.contains(&format!("(X11; {platform})")));
+        assert!(ua.contains("Chrome/"));
+        assert!(!ua.contains("Macintosh"));
+        assert_eq!(platform, format!("Linux {}", device_arch_for_ua()));
+    }
+
+    #[test]
+    fn init_script_overrides_navigator_identity() {
+        let ua = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+        let script = build_init_script(false, "dark", ua, "Linux x86_64");
+        assert!(script.contains("antaraPatchNavigator(\"userAgent\", antaraUA)"));
+        assert!(script.contains("antaraPatchNavigator(\"platform\", antaraPlatform)"));
+        assert!(script.contains("Chrome/131.0.0.0"));
+        assert!(script.contains("Linux x86_64"));
+    }
+
+    #[test]
+    fn escapes_user_agent_in_init_script() {
+        let ua = "Custom \"UA\" \\ test";
+        let script = build_init_script(false, "system", ua, "Linux x86_64");
+        assert!(script.contains(r#"var antaraUA = "Custom \"UA\" \\ test";"#));
+    }
+
+    #[test]
+    fn init_script_restores_video_volume_overwritten_by_system() {
+        let ua = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+        let script = build_init_script(false, "system", ua, "Linux x86_64");
+        assert!(script.contains("antaraRestoreVideoVolume"));
+        assert!(script.contains("volumechange"));
+        assert!(script.contains("HTMLMediaElement.prototype"));
+    }
+
+    #[test]
+    fn init_script_exposes_media_pause_helper() {
+        let ua = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+        let script = build_init_script(false, "system", ua, "Linux x86_64");
+        assert!(script.contains("__antaraPauseMedia"));
+        assert!(script.contains("video, audio"));
+    }
+
+    #[test]
+    fn runtime_patch_drops_rounded_clip_while_video_plays() {
+        let script = build_runtime_patch_js(false, "system", false, "", "", false);
+        assert!(script.contains("antara-video-active"));
+        assert!(script.contains("clip-path: none"));
+        assert!(script.contains("__ANTARA_MEDIA_FRAME_PATCHED__"));
+    }
+
+    #[test]
+    fn media_diagnostics_are_opt_in() {
+        let without = build_runtime_patch_js(false, "system", false, "", "", false);
+        assert!(!without.contains("__ANTARA_MEDIA_DIAG__"));
+        assert!(!without.contains("ANTARA-DIAG"));
+
+        let with = build_runtime_patch_js(false, "system", false, "", "", true);
+        assert!(with.contains("__ANTARA_MEDIA_DIAG__"));
+    }
+
+    #[test]
+    fn sanitizes_download_filenames() {
+        let dir = Path::new("/tmp/antara-dl-test");
+        assert_eq!(
+            sanitize_download_path(dir, Path::new("../../etc/passwd")),
+            dir.join("passwd")
+        );
+        assert_eq!(
+            sanitize_download_path(dir, Path::new("report\0.pdf")),
+            dir.join("report.pdf")
+        );
+    }
+}
