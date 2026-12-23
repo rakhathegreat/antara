@@ -4,18 +4,18 @@ Status saat ini: **alpha / closed beta** — belum layak rilis publik stabil.
 
 ## P0 — Blocker rilis publik
 
-### Fitur & kejujuran UI
+### Fitur
 - [x] Investigasi fitur call dan video call: WebKitGTK distro (termasuk 2.52.6 di sistem ini) dikompilasi tanpa WebRTC sehingga `RTCPeerConnection` undefined dan tidak dapat diperbaiki dari sisi aplikasi. `enable-media-stream`, `enable-webrtc`, serta izin khusus origin `web.whatsapp.com` sudah diaktifkan untuk capture media.
 - [x] Dokumentasikan batasan call/video call di README dan release notes (`CHANGELOG.md`).
-- [ ] Audit semua key di `DEFAULT_SETTINGS` terhadap pemakaian di backend Rust.
-- [ ] Implementasikan atau nonaktifkan/tandai "belum tersedia" untuk setelan yang saat ini tidak berefek:
-  - [ ] `downloads.mode` ("Ask every time") — saat ini selalu auto-save.
-  - [ ] `downloads.rememberSaveAsDirectory`.
-  - [ ] `spellcheck.enabled` dan `spellcheck.language`.
-  - [ ] `performance.persistentCookies`.
-  - [ ] `privacy.strictProxy` dan `privacy.webrtcShield`.
-- [ ] Implementasikan shortcut `Ctrl+Shift+H` (hide to tray) atau hapus dari daftar Shortcuts.
-- [ ] Hapus klaim cek update di halaman About atau implementasikan update checker (UPD-01/UPD-02).
+- [x] Audit semua key di `DEFAULT_SETTINGS` terhadap pemakaian di backend Rust.
+- [x] Implementasikan untuk setelan yang saat ini tidak berefek:
+  - [x] `downloads.mode` ("Ask every time") — saat ini selalu auto-save.
+  - [x] `downloads.rememberSaveAsDirectory`.
+  - [x] `spellcheck.enabled` dan `spellcheck.language`.
+  - [x] `performance.persistentCookies`.
+  - [x] `privacy.strictProxy` dan `privacy.webrtcShield`.
+- [x] Implementasikan shortcut `Ctrl+Shift+H` (hide to tray) atau hapus dari daftar Shortcuts.
+- [x] Implementasikan update checker (UPD-01/UPD-02).
 
 ### Stabilitas
 - [ ] Tambahkan `tauri-plugin-single-instance`; instance kedua fokus ke window yang sudah berjalan.

@@ -23,6 +23,10 @@ strip = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 webkit2gtk = { version = "3", features = ["v2_38"] }
+rfd = { version = "0.18", default-features = false, features = ["gtk3"] }
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+rfd = { version = "0.18", default-features = false }
 
 [dependencies]
 tauri = { version = "2", features = ["unstable", "tray-icon"] }

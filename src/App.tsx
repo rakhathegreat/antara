@@ -8,6 +8,7 @@ import {
   fetchAccounts,
   fetchAppInfo,
   fetchSettings,
+  hideToTray,
   listenWhatsappEvents,
   openWhatsappChat,
   reloadWhatsappAccount,
@@ -18,6 +19,8 @@ import {
 import type { StageBounds, WhatsappLoadStatus } from "./lib/api";
 import { DEFAULT_SETTINGS } from "./lib/presets";
 import { playNotificationSound, primeNotificationSounds } from "./lib/sounds";
+import { checkForUpdate } from "./lib/update";
+import type { UpdateStatus } from "./lib/update";
 import { cn } from "./lib/utils";
 import { AccountDialog } from "./components/AccountDialog";
 import { ConfirmDialog } from "./components/ConfirmDialog";
@@ -54,11 +57,20 @@ const WHATSAPP_RUNTIME_SETTING_KEYS = new Set([
   "custom.enabled",
   "custom.css",
   "custom.js",
+  "downloads.rememberSaveAsDirectory",
   "notifications.enabled",
   "notifications.hideNames",
   "performance.hardwareAcceleration",
   "performance.preset",
   "performance.cacheModel",
+  "spellcheck.enabled",
+  "spellcheck.language",
+  "privacy.proxyEnabled",
+  "privacy.proxyProtocol",
+  "privacy.proxyHost",
+  "privacy.proxyPort",
+  "privacy.strictProxy",
+  "privacy.webrtcShield",
 ]);
 
 function resolveThemeSetting(value: unknown): ThemeSetting {
@@ -149,6 +161,9 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null);
   const [onboardingDismissed, setOnboardingDismissed] = useState(false);
   const [pendingFocus, setPendingFocus] = useState<string | null>(null);
+  const [viewSyncEpoch, setViewSyncEpoch] = useState(0);
+  const [updateStatus, setUpdateStatus] = useState<UpdateStatus>({ state: "idle" });
+  const updateCheckInFlight = useRef(false);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingChatRef = useRef<{
     account: Account;
@@ -207,6 +222,48 @@ export default function App() {
     primeNotificationSounds();
   }, []);
 
+  const runUpdateCheck = useCallback(
+    async (quiet = false) => {
+      if (updateCheckInFlight.current) return;
+      updateCheckInFlight.current = true;
+      setUpdateStatus({ state: "checking" });
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 8000);
+      const checkedAt = new Date().toISOString();
+      try {
+        const info = await checkForUpdate(appInfo?.version ?? "0.1.0", controller.signal);
+        setUpdateStatus(
+          info
+            ? { state: "available", info, checkedAt }
+            : { state: "up-to-date", checkedAt },
+        );
+      } catch (error) {
+        if (quiet) {
+          setUpdateStatus({ state: "idle" });
+        } else {
+          setUpdateStatus({
+            state: "error",
+            message: error instanceof Error ? error.message : "Couldn't check for updates.",
+            checkedAt,
+          });
+        }
+      } finally {
+        clearTimeout(timeout);
+        updateCheckInFlight.current = false;
+      }
+    },
+    [appInfo?.version],
+  );
+
+  // Passive startup check: delayed and time-boxed so it never blocks launch.
+  useEffect(() => {
+    if (!appInfo) return;
+    const timer = setTimeout(() => {
+      void runUpdateCheck(true);
+    }, 2500);
+    return () => clearTimeout(timer);
+  }, [appInfo, runUpdateCheck]);
+
   useEffect(() => {
     let dispose: (() => void) | undefined;
     void listenWhatsappEvents({
@@ -248,9 +305,16 @@ export default function App() {
       const previousValue = settingsRef.current[key];
       setSettings((previous) => ({ ...previous, [key]: value }));
       saveSetting(key, value)
-        .then(() =>
-          WHATSAPP_RUNTIME_SETTING_KEYS.has(key) ? applyWhatsappCustomization() : undefined,
-        )
+        .then(() => {
+          if (key === "performance.persistentCookies") {
+            // Storage mode requires a fresh web context, so ask the view sync
+            // effect to recreate account webviews with the new mode.
+            setViewSyncEpoch((value) => value + 1);
+          }
+          return WHATSAPP_RUNTIME_SETTING_KEYS.has(key)
+            ? applyWhatsappCustomization()
+            : undefined;
+        })
         .catch((error) => {
           console.error("Failed to save setting", key, error);
           setSettings((previous) => ({ ...previous, [key]: previousValue }));
@@ -441,6 +505,7 @@ export default function App() {
     activeAccount?.enabled,
     activeLocked,
     enabledSignature,
+    viewSyncEpoch,
     stageBounds,
     showToast,
   ]);
@@ -515,6 +580,12 @@ export default function App() {
         event.preventDefault();
         void reloadWhatsappAccount(activeAccount.id);
         showToast(`Reloading ${activeAccount.name}`);
+        return;
+      }
+
+      if (key === "h" && event.shiftKey && !event.altKey) {
+        event.preventDefault();
+        void hideToTray();
       }
     }
 
@@ -660,6 +731,8 @@ export default function App() {
             }
             onNotify={showToast}
             appInfo={appInfo}
+            updateStatus={updateStatus}
+            onCheckUpdates={() => void runUpdateCheck(false)}
           />
         )}
       </main>

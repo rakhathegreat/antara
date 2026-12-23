@@ -294,6 +294,23 @@ export async function applyWhatsappCustomization(): Promise<void> {
   await invoke("apply_whatsapp_customization");
 }
 
+export async function hideToTray(): Promise<void> {
+  if (!TAURI_RUNTIME) return;
+  await invoke("hide_main_window");
+}
+
+export async function openExternalUrl(url: string): Promise<void> {
+  const parsed = new URL(url);
+  if (parsed.protocol !== "https:") {
+    throw new Error("Only HTTPS links can be opened");
+  }
+  if (TAURI_RUNTIME) {
+    await invoke("open_external_url", { url: parsed.toString() });
+    return;
+  }
+  window.open(parsed.toString(), "_blank", "noopener,noreferrer");
+}
+
 export type NotificationSoundEvent = {
   accountId: string;
   sound: string;

@@ -225,6 +225,31 @@ fn is_account_hidden(account_id: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Tracks the persistent-cookie mode each live account webview was created
+/// with so a setting change can recreate just that webview.
+fn account_persistent_cookies() -> &'static Mutex<HashMap<String, bool>> {
+    static MODES: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
+    MODES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Last "Save As" directory chosen per account while the app is running.
+fn last_save_directories() -> &'static Mutex<HashMap<String, PathBuf>> {
+    static DIRS: OnceLock<Mutex<HashMap<String, PathBuf>>> = OnceLock::new();
+    DIRS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub fn forget_account_runtime(account_id: &str) {
+    if let Ok(mut set) = hidden_accounts().lock() {
+        set.remove(account_id);
+    }
+    if let Ok(mut modes) = account_persistent_cookies().lock() {
+        modes.remove(account_id);
+    }
+    if let Ok(mut dirs) = last_save_directories().lock() {
+        dirs.remove(account_id);
+    }
+}
+
 /// Media diagnostics are opt-in: they add a per-second JS timer, a lot of
 /// document-title churn (one UI-process round trip each time) and GStreamer
 /// DEBUG logging that is heavy enough to make video playback stutter. Only
@@ -516,6 +541,115 @@ fn resolve_proxy_url(settings: &HashMap<String, String>) -> Option<Url> {
     Url::parse(&formatted).ok()
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DownloadPreferences {
+    mode: String,
+    directory: PathBuf,
+    remember_save_as_directory: bool,
+}
+
+fn download_preferences(settings: &HashMap<String, String>) -> DownloadPreferences {
+    let mode = parse_setting_string(settings, "downloads.mode", "auto");
+    let mode = if mode.eq_ignore_ascii_case("ask") {
+        "ask".to_string()
+    } else {
+        "auto".to_string()
+    };
+    let directory = expand_user_dir(&parse_setting_string(
+        settings,
+        "downloads.directory",
+        "~/Downloads/Antara",
+    ));
+    let remember_save_as_directory =
+        parse_setting_bool(settings, "downloads.rememberSaveAsDirectory", true);
+    DownloadPreferences {
+        mode,
+        directory,
+        remember_save_as_directory,
+    }
+}
+
+fn current_download_preferences<R: Runtime>(wv: &Webview<R>) -> DownloadPreferences {
+    if let Some(state) = wv.try_state::<AppState>() {
+        if let Ok(conn) = state.db.lock() {
+            if let Ok(settings) = db::get_settings(&conn) {
+                return download_preferences(&settings);
+            }
+        }
+    }
+    download_preferences(&HashMap::new())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SpellcheckConfig {
+    enabled: bool,
+    language_tag: String,
+    languages: Vec<String>,
+}
+
+fn spellcheck_languages_for(language: &str) -> Vec<String> {
+    let normalized = language.trim().to_ascii_lowercase().replace('-', "_");
+    let languages: &[&str] = match normalized.as_str() {
+        "en" | "en_us" | "" => &["en_US", "en_GB"],
+        "en_gb" => &["en_GB", "en_US"],
+        "id" | "id_id" | "in" => &["id_ID", "id"],
+        _ => &[],
+    };
+    if languages.is_empty() {
+        let fallback = language.trim().replace('-', "_");
+        if fallback.is_empty() {
+            vec!["en_US".to_string()]
+        } else {
+            vec![fallback]
+        }
+    } else {
+        languages.iter().map(|value| (*value).to_string()).collect()
+    }
+}
+
+fn spellcheck_config(settings: &HashMap<String, String>) -> SpellcheckConfig {
+    let enabled = parse_setting_bool(settings, "spellcheck.enabled", true);
+    let raw = parse_setting_string(settings, "spellcheck.language", "en");
+    let languages = spellcheck_languages_for(&raw);
+    let language_tag = languages
+        .first()
+        .cloned()
+        .unwrap_or_else(|| "en_US".into())
+        .replace('_', "-");
+    SpellcheckConfig {
+        enabled,
+        language_tag,
+        languages,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PrivacyConfig {
+    proxy_url: Option<String>,
+    strict_proxy: bool,
+    webrtc_shield: bool,
+}
+
+impl PrivacyConfig {
+    fn from_settings(settings: &HashMap<String, String>) -> Self {
+        let proxy_url = resolve_proxy_url(settings).map(|url| url.to_string());
+        let strict_proxy =
+            parse_setting_bool(settings, "privacy.strictProxy", false) && proxy_url.is_some();
+        let webrtc_shield = parse_setting_bool(settings, "privacy.webrtcShield", true);
+        Self {
+            proxy_url,
+            strict_proxy,
+            webrtc_shield,
+        }
+    }
+
+    /// A WebRTC leak matters when traffic is supposed to go through a proxy.
+    /// Without a proxy the browser is already direct, so the shield stays idle.
+    fn webrtc_shield_active(&self) -> bool {
+        self.proxy_url.is_some() && (self.strict_proxy || self.webrtc_shield)
+    }
+}
+
 fn build_init_script(
     dnd: bool,
     wa_theme: &str,
@@ -798,19 +932,25 @@ const MEDIA_DIAG_JS: &str = r#"
 })();
 "#;
 
-fn build_runtime_patch_js(
+struct RuntimePatchInput<'a> {
     dnd: bool,
-    wa_theme: &str,
+    wa_theme: &'a str,
     custom_enabled: bool,
-    custom_css: &str,
-    custom_js: &str,
+    custom_css: &'a str,
+    custom_js: &'a str,
     media_diag: bool,
-    notif: &NotificationPatch,
-) -> String {
-    let theme_json = serde_json::to_string(wa_theme).unwrap_or_else(|_| "\"system\"".into());
-    let css_json = serde_json::to_string(custom_css).unwrap_or_else(|_| "\"\"".into());
-    let js_json = serde_json::to_string(custom_js).unwrap_or_else(|_| "\"\"".into());
-    let label_json = serde_json::to_string(&notif.label).unwrap_or_else(|_| "\"Antara\"".into());
+    notif: &'a NotificationPatch,
+    spellcheck: &'a SpellcheckConfig,
+    webrtc_shield_active: bool,
+}
+
+fn build_runtime_patch_js(input: &RuntimePatchInput<'_>) -> String {
+    let theme_json = serde_json::to_string(input.wa_theme).unwrap_or_else(|_| "\"system\"".into());
+    let css_json = serde_json::to_string(input.custom_css).unwrap_or_else(|_| "\"\"".into());
+    let js_json = serde_json::to_string(input.custom_js).unwrap_or_else(|_| "\"\"".into());
+    let label_json = serde_json::to_string(&input.notif.label).unwrap_or_else(|_| "\"Antara\"".into());
+    let spellcheck_lang_json = serde_json::to_string(&input.spellcheck.language_tag)
+        .unwrap_or_else(|_| "\"en-US\"".into());
 
     format!(
         r#"(function () {{
@@ -819,6 +959,35 @@ fn build_runtime_patch_js(
   window.__ANTARA_HIDE_NAMES__ = {hide_names};
   window.__ANTARA_ACCOUNT_LABEL__ = {label_json};
   window.__ANTARA_SOUND_OVERRIDE__ = {sound_override};
+  window.__ANTARA_SPELLCHECK__ = {spellcheck_enabled};
+  window.__ANTARA_SPELLCHECK_LANGUAGE__ = {spellcheck_lang_json};
+  window.__ANTARA_WEBRTC_SHIELD__ = {webrtc_shield_active};
+  try {{
+    document.documentElement.spellcheck = {spellcheck_enabled};
+    if ({spellcheck_enabled}) {{
+      document.documentElement.lang = {spellcheck_lang_json};
+    }}
+  }} catch (e) {{}}
+
+  // When a proxy is configured, force WebRTC connections to relay-only so
+  // host/srflx candidates cannot reveal or use direct UDP paths. This is a
+  // best-effort cross-platform shield layered on top of native WebKit hints.
+  try {{
+    if (!window.__ANTARA_RTC_SHIELD_PATCHED__ && typeof window.RTCPeerConnection === "function") {{
+      window.__ANTARA_RTC_SHIELD_PATCHED__ = true;
+      var AntaraNativeRTCPeerConnection = window.RTCPeerConnection;
+      var AntaraRTCPeerConnection = function (config, constraints) {{
+        var nextConfig = config ? Object.assign({{}}, config) : {{}};
+        if (window.__ANTARA_WEBRTC_SHIELD__) {{
+          nextConfig.iceTransportPolicy = "relay";
+        }}
+        return new AntaraNativeRTCPeerConnection(nextConfig, constraints);
+      }};
+      AntaraRTCPeerConnection.prototype = AntaraNativeRTCPeerConnection.prototype;
+      try {{ Object.setPrototypeOf(AntaraRTCPeerConnection, AntaraNativeRTCPeerConnection); }} catch (e) {{}}
+      try {{ window.RTCPeerConnection = AntaraRTCPeerConnection; }} catch (e) {{}}
+    }}
+  }} catch (e) {{}}
   var pref = {theme_json};
   window.__ANTARA_THEME__ = pref;
 
@@ -896,12 +1065,14 @@ fn build_runtime_patch_js(
   }}
   {media_diag_js}
 }})();"#,
-        dnd = if dnd { "true" } else { "false" },
-        custom_enabled = if custom_enabled { "true" } else { "false" },
-        notifications_enabled = if notif.enabled { "true" } else { "false" },
-        hide_names = if notif.hide_names { "true" } else { "false" },
-        sound_override = if notif.sound_override { "true" } else { "false" },
-        media_diag_js = if media_diag { MEDIA_DIAG_JS } else { "" },
+        dnd = if input.dnd { "true" } else { "false" },
+        custom_enabled = if input.custom_enabled { "true" } else { "false" },
+        notifications_enabled = if input.notif.enabled { "true" } else { "false" },
+        hide_names = if input.notif.hide_names { "true" } else { "false" },
+        sound_override = if input.notif.sound_override { "true" } else { "false" },
+        spellcheck_enabled = if input.spellcheck.enabled { "true" } else { "false" },
+        webrtc_shield_active = if input.webrtc_shield_active { "true" } else { "false" },
+        media_diag_js = if input.media_diag { MEDIA_DIAG_JS } else { "" },
     )
 }
 
@@ -913,13 +1084,30 @@ fn ensure_account_webview<R: Runtime>(
     data_dir: &Path,
 ) -> Result<Webview<R>, String> {
     let label = webview_label(&account.id);
+    let persistent_cookies = parse_setting_bool(settings, "performance.persistentCookies", true);
     if let Some(existing) = app.get_webview(&label) {
-        return Ok(existing);
+        let previous_mode = account_persistent_cookies()
+            .lock()
+            .ok()
+            .and_then(|modes| modes.get(&account.id).copied());
+        if previous_mode == Some(persistent_cookies) {
+            return Ok(existing);
+        }
+        // Switching between persistent and ephemeral session storage requires a
+        // fresh web context; close this account's webview so the caller builds
+        // it again with the new storage mode below.
+        let _ = existing.hide();
+        let _ = existing.close();
+        if let Ok(mut modes) = account_persistent_cookies().lock() {
+            modes.remove(&account.id);
+        }
     }
 
     let profile = profile_dir(data_dir, &account.id);
-    std::fs::create_dir_all(&profile)
-        .map_err(|err| format!("Failed to create profile directory: {err}"))?;
+    if persistent_cookies {
+        std::fs::create_dir_all(&profile)
+            .map_err(|err| format!("Failed to create profile directory: {err}"))?;
+    }
 
     #[cfg(target_os = "linux")]
     let initial_url = Url::parse("about:blank").map_err(|err| format!("Invalid URL: {err}"))?;
@@ -943,35 +1131,37 @@ fn ensure_account_webview<R: Runtime>(
     let app_for_load = app.clone();
     let app_for_dl = app.clone();
 
-    let dl_dir = expand_user_dir(&parse_setting_string(
-        settings,
-        "downloads.directory",
-        "~/Downloads/Antara",
-    ));
-
     let notif_patch = notification_patch(account, settings);
+    let spellcheck = spellcheck_config(settings);
+    let privacy = PrivacyConfig::from_settings(settings);
     let init_script = format!(
         "{}\n{}",
         build_init_script(account.dnd, &wa_theme, &ua, &platform, &notif_patch),
-        build_runtime_patch_js(
-            account.dnd,
-            &wa_theme,
+        build_runtime_patch_js(&RuntimePatchInput {
+            dnd: account.dnd,
+            wa_theme: &wa_theme,
             custom_enabled,
-            &custom_css,
-            &custom_js,
-            media_diagnostics_enabled(),
-            &notif_patch
-        )
+            custom_css: &custom_css,
+            custom_js: &custom_js,
+            media_diag: media_diagnostics_enabled(),
+            notif: &notif_patch,
+            spellcheck: &spellcheck,
+            webrtc_shield_active: privacy.webrtc_shield_active(),
+        })
     );
 
     let mut builder = WebviewBuilder::new(&label, WebviewUrl::External(initial_url))
         .devtools(false)
-        .data_directory(profile)
         .user_agent(&ua)
         .initialization_script(&init_script)
         .enable_clipboard_access()
         // Let the rounded shell canvas show through the webview corners.
         .transparent(true);
+    if persistent_cookies {
+        builder = builder.data_directory(profile);
+    } else {
+        builder = builder.incognito(true);
+    }
 
     #[cfg(target_os = "windows")]
     {
@@ -1060,14 +1250,69 @@ fn ensure_account_webview<R: Runtime>(
                 },
             );
         })
-        .on_download(move |_wv, event| {
+        .on_download(move |wv, event| {
             match event {
                 DownloadEvent::Requested { url: _, destination } => {
-                    if let Err(err) = std::fs::create_dir_all(&dl_dir) {
-                        log::warn!("failed to create download dir {}: {err}", dl_dir.display());
-                        return false;
+                    let prefs = current_download_preferences(&wv);
+                    let sanitized = sanitize_download_path(&prefs.directory, destination);
+                    let suggested_name = sanitized
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("download")
+                        .to_string();
+
+                    let target = if prefs.mode == "ask" {
+                        let remembered = if prefs.remember_save_as_directory {
+                            last_save_directories()
+                                .lock()
+                                .ok()
+                                .and_then(|dirs| dirs.get(&account_id_dl).cloned())
+                        } else {
+                            None
+                        };
+                        let start_dir = remembered
+                            .filter(|dir| dir.is_dir())
+                            .unwrap_or_else(|| prefs.directory.clone());
+                        let _ = std::fs::create_dir_all(&start_dir);
+                        let mut dialog = rfd::FileDialog::new()
+                            .set_title("Save file from WhatsApp")
+                            .set_file_name(&suggested_name);
+                        if start_dir.is_dir() {
+                            dialog = dialog.set_directory(&start_dir);
+                        }
+                        let Some(chosen) = dialog.save_file() else {
+                            return false;
+                        };
+                        if prefs.remember_save_as_directory {
+                            if let Some(parent) = chosen.parent() {
+                                if let Ok(mut dirs) = last_save_directories().lock() {
+                                    dirs.insert(account_id_dl.clone(), parent.to_path_buf());
+                                }
+                            }
+                        } else if let Ok(mut dirs) = last_save_directories().lock() {
+                            dirs.remove(&account_id_dl);
+                        }
+                        chosen
+                    } else {
+                        if let Err(err) = std::fs::create_dir_all(&prefs.directory) {
+                            log::warn!(
+                                "failed to create download dir {}: {err}",
+                                prefs.directory.display()
+                            );
+                            return false;
+                        }
+                        sanitized
+                    };
+
+                    if let Some(parent) = target.parent() {
+                        if let Err(err) = std::fs::create_dir_all(parent) {
+                            log::warn!(
+                                "failed to create download directory {}: {err}",
+                                parent.display()
+                            );
+                            return false;
+                        }
                     }
-                    let target = sanitize_download_path(&dl_dir, destination);
                     let filename = target
                         .file_name()
                         .and_then(|s| s.to_str())
@@ -1117,7 +1362,12 @@ fn ensure_account_webview<R: Runtime>(
     let webview = main_window
         .add_child(builder, LogicalPosition::new(0., 0.), LogicalSize::new(1., 1.))
         .map_err(|err| format!("Failed to attach WhatsApp webview for {}: {err}", account.name))?;
+    if let Ok(mut modes) = account_persistent_cookies().lock() {
+        modes.insert(account.id.clone(), persistent_cookies);
+    }
     apply_performance_settings(&webview, settings);
+    apply_spellcheck_to_webview(&webview, settings);
+    apply_privacy_to_webview(&webview, settings);
     #[cfg(target_os = "linux")]
     {
         // Tauri skips loading an `about:blank` webview. Use that window to
@@ -1397,7 +1647,9 @@ fn apply_performance_settings<R: Runtime>(
             CacheModel, HardwareAccelerationPolicy, SettingsExt, WebContextExt, WebViewExt,
         };
 
-        let hardware = parse_setting_bool(settings, "performance.hardwareAcceleration", true);
+        let preset = parse_setting_string(settings, "performance.preset", "default");
+        let hardware = !preset.eq_ignore_ascii_case("compatibility")
+            && parse_setting_bool(settings, "performance.hardwareAcceleration", true);
         let cache_model = parse_setting_string(settings, "performance.cacheModel", "browser");
         let use_document_cache = cache_model.eq_ignore_ascii_case("document");
         media_debug_log(&format!(
@@ -1450,29 +1702,124 @@ fn apply_performance_settings<R: Runtime>(
     }
 }
 
+fn apply_spellcheck_to_webview<R: Runtime>(
+    wv: &Webview<R>,
+    settings: &HashMap<String, String>,
+) {
+    let config = spellcheck_config(settings);
+
+    #[cfg(target_os = "linux")]
+    {
+        use webkit2gtk::{WebContextExt, WebViewExt};
+        let _ = wv.with_webview(move |platform| {
+            if let Some(context) = platform.inner().context() {
+                context.set_spell_checking_enabled(config.enabled);
+                if config.enabled {
+                    let languages: Vec<&str> =
+                        config.languages.iter().map(String::as_str).collect();
+                    context.set_spell_checking_languages(&languages);
+                }
+            }
+        });
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (wv, config);
+    }
+}
+
+fn apply_privacy_to_webview<R: Runtime>(wv: &Webview<R>, settings: &HashMap<String, String>) {
+    let config = PrivacyConfig::from_settings(settings);
+
+    #[cfg(target_os = "linux")]
+    {
+        use webkit2gtk::{
+            NetworkProxyMode, NetworkProxySettings, SettingsExt, WebsiteDataManagerExt, WebViewExt,
+        };
+        let proxy_uri = config.proxy_url.clone();
+        let strict = config.strict_proxy;
+        let shield_active = config.webrtc_shield_active();
+
+        if let Err(err) = wv.with_webview(move |platform| {
+            let webview = platform.inner();
+            if let Some(web_settings) = webview.settings() {
+                // The WebRTC shield (and strict proxy) disable native WebRTC on
+                // Linux so no UDP path can bypass the configured proxy. Without
+                // them keep WebRTC enabled for platforms that compile it in.
+                web_settings.set_enable_webrtc(!shield_active);
+            }
+            if let Some(data_manager) = webview.website_data_manager() {
+                match proxy_uri.as_deref() {
+                    Some(proxy_uri) => {
+                        let mut proxy_settings = NetworkProxySettings::new(Some(proxy_uri), &[]);
+                        if strict {
+                            for scheme in ["http", "https", "ws", "wss"] {
+                                proxy_settings.add_proxy_for_scheme(scheme, proxy_uri);
+                            }
+                        }
+                        data_manager.set_network_proxy_settings(
+                            NetworkProxyMode::Custom,
+                            Some(&mut proxy_settings),
+                        );
+                    }
+                    None => {
+                        data_manager
+                            .set_network_proxy_settings(NetworkProxyMode::Default, None);
+                    }
+                }
+            }
+        }) {
+            log::warn!("failed to apply WebKit privacy settings: {err}");
+        }
+        media_debug_log(&format!(
+            "privacy proxy={} strict={} webrtc_shield={}",
+            config.proxy_url.is_some(),
+            config.strict_proxy,
+            config.webrtc_shield_active()
+        ));
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (wv, config);
+    }
+}
+
 fn apply_runtime_to_webview<R: Runtime>(
     wv: &Webview<R>,
     account: &db::Account,
     settings: &HashMap<String, String>,
 ) -> Result<(), String> {
+    if !parse_setting_bool(settings, "downloads.rememberSaveAsDirectory", true) {
+        if let Ok(mut dirs) = last_save_directories().lock() {
+            dirs.remove(&account.id);
+        }
+    }
     apply_zoom_to_webview(wv, settings);
     apply_performance_settings(wv, settings);
+    apply_spellcheck_to_webview(wv, settings);
+    apply_privacy_to_webview(wv, settings);
 
     let wa_theme = parse_setting_string(settings, "appearance.whatsappTheme", "system");
     let custom_enabled = parse_setting_bool(settings, "custom.enabled", false);
     let custom_css = parse_setting_string(settings, "custom.css", "");
     let custom_js = parse_setting_string(settings, "custom.js", "");
+    let spellcheck = spellcheck_config(settings);
+    let privacy = PrivacyConfig::from_settings(settings);
 
     let notif_patch = notification_patch(account, settings);
-    let js = build_runtime_patch_js(
-        account.dnd,
-        &wa_theme,
+    let js = build_runtime_patch_js(&RuntimePatchInput {
+        dnd: account.dnd,
+        wa_theme: &wa_theme,
         custom_enabled,
-        &custom_css,
-        &custom_js,
-        media_diagnostics_enabled(),
-        &notif_patch,
-    );
+        custom_css: &custom_css,
+        custom_js: &custom_js,
+        media_diag: media_diagnostics_enabled(),
+        notif: &notif_patch,
+        spellcheck: &spellcheck,
+        webrtc_shield_active: privacy.webrtc_shield_active(),
+    });
     wv.eval(&js)
         .map_err(|err| format!("Failed to update WhatsApp webview script: {err}"))?;
     Ok(())
@@ -1753,6 +2100,33 @@ pub fn apply_whatsapp_customization<R: Runtime>(
 mod tests {
     use super::*;
 
+    fn test_spellcheck() -> SpellcheckConfig {
+        SpellcheckConfig {
+            enabled: true,
+            language_tag: "en-US".into(),
+            languages: vec!["en_US".into()],
+        }
+    }
+
+    fn test_patch<'a>(
+        notif: &'a NotificationPatch,
+        spellcheck: &'a SpellcheckConfig,
+        media_diag: bool,
+        webrtc_shield_active: bool,
+    ) -> RuntimePatchInput<'a> {
+        RuntimePatchInput {
+            dnd: false,
+            wa_theme: "system",
+            custom_enabled: false,
+            custom_css: "",
+            custom_js: "",
+            media_diag,
+            notif,
+            spellcheck,
+            webrtc_shield_active,
+        }
+    }
+
     #[test]
     fn parses_whatsapp_unread_title() {
         assert_eq!(parse_unread_from_title("WhatsApp"), 0);
@@ -1960,7 +2334,12 @@ mod tests {
 
     #[test]
     fn runtime_patch_drops_rounded_clip_while_video_plays() {
-        let script = build_runtime_patch_js(false, "system", false, "", "", false, &NotificationPatch::default());
+        let script = build_runtime_patch_js(&test_patch(
+            &NotificationPatch::default(),
+            &test_spellcheck(),
+            false,
+            false,
+        ));
         assert!(script.contains("antara-video-active"));
         assert!(script.contains("clip-path: none"));
         assert!(script.contains("__ANTARA_MEDIA_FRAME_PATCHED__"));
@@ -1992,15 +2371,7 @@ mod tests {
             assert!(script.contains("antaraPostHostNotification"));
         }
 
-        let runtime = build_runtime_patch_js(
-            false,
-            "system",
-            false,
-            "",
-            "",
-            false,
-            &patch,
-        );
+        let runtime = build_runtime_patch_js(&test_patch(&patch, &test_spellcheck(), false, false));
         assert!(runtime.contains("window.__ANTARA_NOTIFICATIONS_ENABLED__ = false;"));
         assert!(runtime.contains("window.__ANTARA_HIDE_NAMES__ = true;"));
         assert!(runtime.contains("window.__ANTARA_SOUND_OVERRIDE__ = true;"));
@@ -2027,12 +2398,98 @@ mod tests {
 
     #[test]
     fn media_diagnostics_are_opt_in() {
-        let without = build_runtime_patch_js(false, "system", false, "", "", false, &NotificationPatch::default());
+        let without = build_runtime_patch_js(&test_patch(
+            &NotificationPatch::default(),
+            &test_spellcheck(),
+            false,
+            false,
+        ));
         assert!(!without.contains("__ANTARA_MEDIA_DIAG__"));
         assert!(!without.contains("ANTARA-DIAG"));
 
-        let with = build_runtime_patch_js(false, "system", false, "", "", true, &NotificationPatch::default());
+        let with = build_runtime_patch_js(&test_patch(
+            &NotificationPatch::default(),
+            &test_spellcheck(),
+            true,
+            false,
+        ));
         assert!(with.contains("__ANTARA_MEDIA_DIAG__"));
+    }
+
+    #[test]
+    fn maps_spellcheck_languages_to_system_dictionaries() {
+        let mut settings = HashMap::new();
+        settings.insert("spellcheck.enabled".into(), "false".into());
+        settings.insert("spellcheck.language".into(), "\"id\"".into());
+        let config = spellcheck_config(&settings);
+        assert!(!config.enabled);
+        assert_eq!(config.languages[0], "id_ID");
+        assert_eq!(config.language_tag, "id-ID");
+
+        let fallback = spellcheck_languages_for("pt-BR");
+        assert_eq!(fallback, vec!["pt_BR".to_string()]);
+        assert_eq!(spellcheck_languages_for("")[0], "en_US");
+    }
+
+    #[test]
+    fn webrtc_shield_only_applies_when_proxy_is_configured() {
+        let mut settings = HashMap::new();
+        settings.insert("privacy.proxyEnabled".into(), "true".into());
+        settings.insert("privacy.proxyHost".into(), "\"127.0.0.1\"".into());
+        settings.insert("privacy.proxyPort".into(), "\"1080\"".into());
+        settings.insert("privacy.webrtcShield".into(), "true".into());
+        let proxied = PrivacyConfig::from_settings(&settings);
+        assert!(proxied.proxy_url.is_some());
+        assert!(!proxied.strict_proxy);
+        assert!(proxied.webrtc_shield_active());
+
+        settings.insert("privacy.webrtcShield".into(), "false".into());
+        assert!(!PrivacyConfig::from_settings(&settings).webrtc_shield_active());
+
+        settings.insert("privacy.strictProxy".into(), "true".into());
+        let strict = PrivacyConfig::from_settings(&settings);
+        assert!(strict.strict_proxy);
+        assert!(strict.webrtc_shield_active());
+
+        settings.insert("privacy.proxyEnabled".into(), "false".into());
+        assert!(!PrivacyConfig::from_settings(&settings).webrtc_shield_active());
+    }
+
+    #[test]
+    fn runtime_patch_exposes_shield_and_spellcheck_state() {
+        let mut settings = HashMap::new();
+        settings.insert("spellcheck.enabled".into(), "false".into());
+        settings.insert("spellcheck.language".into(), "\"id\"".into());
+        let spellcheck = spellcheck_config(&settings);
+        let script = build_runtime_patch_js(&test_patch(
+            &NotificationPatch::default(),
+            &spellcheck,
+            false,
+            true,
+        ));
+        assert!(script.contains("window.__ANTARA_SPELLCHECK__ = false;"));
+        assert!(script.contains("window.__ANTARA_SPELLCHECK_LANGUAGE__ = \"id-ID\";"));
+        assert!(script.contains("window.__ANTARA_WEBRTC_SHIELD__ = true;"));
+        assert!(script.contains("iceTransportPolicy = \"relay\""));
+        assert!(script.contains("AntaraRTCPeerConnection"));
+    }
+
+    #[test]
+    fn download_preferences_honor_mode_directory_and_memory() {
+        let mut settings = HashMap::new();
+        settings.insert("downloads.mode".into(), "\"ask\"".into());
+        settings.insert("downloads.directory".into(), "\"/tmp/antara-downloads\"".into());
+        settings.insert(
+            "downloads.rememberSaveAsDirectory".into(),
+            "false".into(),
+        );
+        let prefs = download_preferences(&settings);
+        assert_eq!(prefs.mode, "ask");
+        assert_eq!(prefs.directory, PathBuf::from("/tmp/antara-downloads"));
+        assert!(!prefs.remember_save_as_directory);
+
+        settings.insert("downloads.mode".into(), "\"unexpected\"".into());
+        assert_eq!(download_preferences(&settings).mode, "auto");
     }
 
     #[test]

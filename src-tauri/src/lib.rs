@@ -192,6 +192,7 @@ fn delete_account(
     }
     with_db(&state, |conn| db::delete_account(conn, &id))?;
     whatsapp::remove_profile_dir(&state.data_dir, &id);
+    whatsapp::forget_account_runtime(&id);
     Ok(())
 }
 
@@ -203,6 +204,19 @@ fn get_settings(state: tauri::State<'_, AppState>) -> Result<HashMap<String, Str
 #[tauri::command]
 fn set_setting(state: tauri::State<'_, AppState>, key: String, value: String) -> Result<(), String> {
     with_db(&state, |conn| db::set_setting(conn, &key, &value))
+}
+
+#[tauri::command]
+fn hide_main_window(app: tauri::AppHandle) {
+    if let Some(win) = app.get_window("main") {
+        let _ = win.hide();
+    }
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    let parsed = tauri::Url::parse(&url).map_err(|err| format!("Invalid URL: {err}"))?;
+    whatsapp::open_external_https(&parsed)
 }
 
 fn init_db(data_dir: &Path) -> Result<Connection, db::DbError> {
@@ -363,6 +377,8 @@ pub fn run() {
             delete_account,
             get_settings,
             set_setting,
+            hide_main_window,
+            open_external_url,
             whatsapp::sync_whatsapp_views,
             whatsapp::reload_whatsapp_account,
             whatsapp::open_whatsapp_chat,

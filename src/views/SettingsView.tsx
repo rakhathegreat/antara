@@ -13,12 +13,14 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import type { Account, AppInfo, SettingsMap } from "../types";
+import { openExternalUrl } from "../lib/api";
 import { DEFAULT_SETTINGS, SHORTCUTS } from "../lib/presets";
 import {
   NOTIFICATION_SOUND_OPTIONS,
   isNotificationSoundId,
   playNotificationSound,
 } from "../lib/sounds";
+import type { UpdateStatus } from "../lib/update";
 import { cn } from "../lib/utils";
 import { Brand } from "../components/Brand";
 import { inputClassName } from "../components/primitives/input";
@@ -85,6 +87,8 @@ type SettingsViewProps = {
   onAccountSoundChange: (account: Account, sound: string | null) => Promise<void>;
   onNotify: (message: string) => void;
   appInfo: AppInfo | null;
+  updateStatus: UpdateStatus;
+  onCheckUpdates: () => void;
 };
 
 const SETTING_ROW =
@@ -232,6 +236,8 @@ export function SettingsView({
   onAccountSoundChange,
   onNotify,
   appInfo,
+  updateStatus,
+  onCheckUpdates,
 }: SettingsViewProps) {
   const [section, setSection] = useState<SectionId>("appearance");
   const [codeTab, setCodeTab] = useState<"css" | "js">("css");
@@ -477,11 +483,12 @@ export function SettingsView({
             </SettingRow>
             <SettingRow
               title="Remember last Save As folder per account"
-              description="Kept in memory only during this session."
+              description="Used when Ask every time is selected. Kept in memory only during this session."
             >
               <Toggle
                 label="Remember last Save As folder per account"
                 checked={bool("downloads.rememberSaveAsDirectory")}
+                disabled={str("downloads.mode") !== "ask"}
                 onChange={(value) =>
                   onChange("downloads.rememberSaveAsDirectory", value)
                 }
@@ -575,7 +582,7 @@ export function SettingsView({
             </SettingRow>
             <SettingRow
               title="Persistent cookies"
-              description="Keep WhatsApp Web sessions signed in across restarts."
+              description="Keep WhatsApp Web sessions signed in across restarts. Turning this off reloads accounts with ephemeral webview storage."
             >
               <Toggle
                 label="Persistent cookies"
@@ -644,7 +651,7 @@ export function SettingsView({
             </div>
             <SettingRow
               title="Strict proxy"
-              description="Prevent direct connections outside the proxy where the system webview supports it."
+              description="Prevent direct connections outside the proxy: applies the proxy to HTTP/HTTPS/WebSocket schemes and forces WebRTC relay-only where the system webview supports it."
             >
               <Toggle
                 label="Strict proxy"
@@ -655,7 +662,7 @@ export function SettingsView({
             </SettingRow>
             <SettingRow
               title="WebRTC leak shield (best-effort)"
-              description="Reduces non-proxied UDP exposure within system webview platform limits."
+              description="When a proxy is active, disables native WebRTC on Linux and forces relay-only ICE elsewhere to reduce non-proxied UDP exposure."
             >
               <Toggle
                 label="WebRTC leak shield"
@@ -784,18 +791,72 @@ export function SettingsView({
           </div>
         );
 
-      case "about":
+      case "about": {
+        const version = appInfo?.version ?? "0.1.0";
+        const checkedLabel =
+          "checkedAt" in updateStatus
+            ? `Last checked ${new Date(updateStatus.checkedAt).toLocaleString()}`
+            : null;
+        let updateSummary = "Not checked yet.";
+        if (updateStatus.state === "checking") {
+          updateSummary = "Checking official GitHub releases…";
+        } else if (updateStatus.state === "up-to-date") {
+          updateSummary = `Up to date · v${version} is the latest release.`;
+        } else if (updateStatus.state === "available") {
+          updateSummary = `Version ${updateStatus.info.latestVersion} is available on GitHub.`;
+        } else if (updateStatus.state === "error") {
+          updateSummary = updateStatus.message;
+        }
+
         return (
           <>
             <div className="flex items-center justify-between flex-wrap gap-3 pt-5">
               <Brand />
-              <Pill tone="default">Version {appInfo?.version ?? "0.1.0"}</Pill>
+              <Pill tone="default">Version {version}</Pill>
             </div>
             <p className="mt-3 mb-0 text-sm leading-normal text-ash max-w-[66ch] wrap-anywhere">
               A lightweight WhatsApp Web client for {appInfo?.platform ?? "your desktop"} built
               with Tauri 2, Rust, and React on the system webview. Inspired by ZapZap.
             </p>
             <div className="mt-3">
+              <SettingRow
+                title="Updates"
+                description={
+                  checkedLabel ? `${updateSummary} · ${checkedLabel}` : updateSummary
+                }
+              >
+                <div className="flex items-center justify-end flex-wrap gap-2 max-900:justify-start">
+                  {updateStatus.state === "available" && (
+                    <Pill tone="action">v{updateStatus.info.latestVersion} available</Pill>
+                  )}
+                  {updateStatus.state === "available" && (
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      onClick={() => {
+                        if (updateStatus.state !== "available") return;
+                        void openExternalUrl(updateStatus.info.releaseUrl).catch((error) => {
+                          onNotify(
+                            error instanceof Error
+                              ? error.message
+                              : "Couldn't open the release page.",
+                          );
+                        });
+                      }}
+                    >
+                      Download update
+                    </Button>
+                  )}
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={updateStatus.state === "checking"}
+                    onClick={onCheckUpdates}
+                  >
+                    {updateStatus.state === "checking" ? "Checking..." : "Check now"}
+                  </Button>
+                </div>
+              </SettingRow>
               <SettingRow title="App version">
                 <span className="text-[13px] leading-normal text-ink text-right max-900:text-left">
                   {appInfo?.version ?? "0.1.0"}
@@ -830,12 +891,13 @@ export function SettingsView({
             <p className={PANEL_NOTE}>
               <Info size={16} aria-hidden="true" />
               <span>
-                Zero telemetry build. Update checks compare against official GitHub
-                releases only when requested.
+                Zero telemetry build. Update checks only read public GitHub release
+                metadata, silently and without sending account data.
               </span>
             </p>
           </>
         );
+      }
     }
   }
 
