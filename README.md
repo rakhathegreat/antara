@@ -2,8 +2,6 @@
 
 Aplikasi desktop WhatsApp Web yang ringan untuk Linux, Windows, dan macOS, dibangun ulang dari nol dengan **Tauri 2 + React 19** sebagai alternatif lebih ringan dari ZapZap.
 
-Lihat [PRD.md](./PRD.md) untuk lingkup, arsitektur, dan rencana fitur lengkap, serta [TASK.md](./TASK.md) untuk daftar pekerjaan menuju rilis stabil.
-
 ## Status
 
 **Alpha / closed beta** — belum layak rilis publik stabil.
@@ -20,7 +18,7 @@ Fondasi dan fitur inti sudah berjalan:
 - Hardening keamanan: CSP ketat untuk shell, navigasi shell terkunci ke aset lokal, validasi URL webview, dan izin sensitif yang dibatasi ke origin utama WhatsApp
 - Reliabilitas & diagnosa: shutdown bersih (tutup webview, hentikan unduhan, flush SQLite), log lokal berotasi tanpa isi pesan, dialog pemulihan setelah crash, dan penghapusan profil akun yang aman saat webview masih aktif
 
-Tahap saat ini berada di transisi dari Fase 2 (fitur penuh) menuju Fase 3–4 PRD. Paket Linux (`.deb`, `.rpm`, `.AppImage`) dan Windows (NSIS, MSI) sudah dibangun oleh CI, dengan artefak rilis yang disertai checksum SHA-256 dan signature GPG opsional. QA otomatis sudah tersedia: CI GitHub Actions menjalankan type-check, build frontend, smoke test shell Playwright, format/clippy/test Rust, serta build paket. Pekerjaan utama yang tersisa adalah benchmark, pengujian manual di sesi grafis nyata, dan fitur P2 (lihat `TASK.md`).
+Tahap saat ini berada di transisi dari fase fitur penuh menuju rilis stabil. Paket Linux (`.deb`, `.rpm`, `.AppImage`) dan Windows (NSIS, MSI) sudah dibangun oleh CI, dengan artefak rilis yang disertai checksum SHA-256 dan signature GPG opsional. QA otomatis sudah tersedia: CI GitHub Actions menjalankan type-check, build frontend, smoke test shell Playwright, format/clippy/test Rust, serta build paket. Pekerjaan utama yang tersisa adalah benchmark serta pengujian manual di sesi grafis nyata.
 
 ## Prasyarat
 
@@ -97,7 +95,7 @@ Batasan penting:
 - **GitHub Actions** (`.github/workflows/ci.yml`): job frontend menjalankan `tsc --noEmit`, `vite build`, dan smoke test Playwright; job Rust menjalankan `cargo fmt --all -- --check`, `cargo clippy --tests -- -D warnings`, dan `cargo test`; matrix packaging membangun bundle Linux (`.deb`, `.rpm`, `.AppImage`) dan Windows (NSIS, MSI) lalu mengunggah artefaknya.
 - **Artefak rilis:** job `release-assets` mengumpulkan semua paket, membuat `SHA256SUMS`, dan menandatanganinya secara detached dengan GPG (`SHA256SUMS.asc`) bila secret `GPG_PRIVATE_KEY` (opsional `GPG_PASSPHRASE`) diatur. Push tag semver `v*` memublikasikan GitHub Release beserta seluruh artefak tersebut.
 - **Smoke test shell UI** (`tests/e2e/shell.spec.ts`, `playwright.config.ts`): Playwright menjalankan shell dalam mode preview browser (localStorage) dan menguji onboarding, validasi nama akun, overview, setelan tema/proxy, shortcut keyboard, kunci sesi, serta seed akun demo. Jalankan dengan `npm run test:e2e` (setelah `npx playwright install chromium` bila belum ada).
-- **Yang masih manual:** uji asap di X11/Wayland (GNOME, KDE Plasma, XFCE, Cinnamon, sway/Hyprland), benchmark RAM/ukuran paket terhadap ZapZap, serta verifikasi multi-akun, proxy, notifikasi, download, dan tray di sesi grafis nyata. Status rinci ada di `TASK.md`.
+- **Yang masih manual:** uji asap di X11/Wayland (GNOME, KDE Plasma, XFCE, Cinnamon, sway/Hyprland), benchmark RAM/ukuran paket terhadap ZapZap, serta verifikasi multi-akun, proxy, notifikasi, download, dan tray di sesi grafis nyata.
 
 ## Paket & rilis
 
@@ -136,18 +134,17 @@ cd src-tauri && cargo fmt --all -- --check
 
 ```text
 .
-├── PRD.md
-├── TASK.md               # task list menuju rilis
 ├── CHANGELOG.md
 ├── LICENSE               # GPL-3.0-or-later
 ├── index.html
+├── public/               # favicon dan nada notifikasi bawaan
 ├── scripts/              # generator checksum/signature dan suara
 │   ├── checksums.mjs     # SHA256SUMS untuk artefak rilis
 │   └── sign-checksums.sh # signature GPG opsional
 ├── playwright.config.ts  # konfigurasi smoke test shell UI
 ├── tests/e2e/            # smoke test Playwright
 ├── .github/workflows/    # CI: lint, test, smoke test, build paket
-├── src/                  # shell React (views, components, lib)
+├── src/                  # shell React (views, components, assets, lib)
 ├── src-tauri/
 │   ├── src/lib.rs        # setup Tauri, state aplikasi, command IPC
 │   ├── src/whatsapp.rs   # webview WhatsApp, init script, izin, download, notifikasi

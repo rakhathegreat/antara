@@ -1,4 +1,4 @@
-import logoIcon from "../../logo icon.svg";
+import logoIcon from "../assets/logo-icon.svg";
 
 export function BrandMark({ className = "" }: { className?: string }) {
   return (
