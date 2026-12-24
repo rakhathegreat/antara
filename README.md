@@ -18,8 +18,9 @@ Fondasi dan fitur inti sudah berjalan:
 - Unduhan, proxy per akun, zoom, tema WhatsApp, custom CSS/JS, shortcut, dan kunci sesi
 - Identitas browser serta jalur OS-specific (tautan eksternal, direktori unduhan, izin media) yang mengikuti Linux, Windows, atau macOS
 - Hardening keamanan: CSP ketat untuk shell, navigasi shell terkunci ke aset lokal, validasi URL webview, dan izin sensitif yang dibatasi ke origin utama WhatsApp
+- Reliabilitas & diagnosa: shutdown bersih (tutup webview, hentikan unduhan, flush SQLite), log lokal berotasi tanpa isi pesan, dialog pemulihan setelah crash, dan penghapusan profil akun yang aman saat webview masih aktif
 
-Tahap saat ini berada di transisi dari Fase 2 (fitur penuh) menuju Fase 3–4 PRD. Pekerjaan utama yang tersisa adalah reliabilitas dan diagnosa, packaging rilis, CI, serta pengujian manual di sesi grafis nyata (lihat `TASK.md`).
+Tahap saat ini berada di transisi dari Fase 2 (fitur penuh) menuju Fase 3–4 PRD. Pekerjaan utama yang tersisa adalah packaging rilis, CI, serta pengujian manual di sesi grafis nyata (lihat `TASK.md`).
 
 ## Prasyarat
 
@@ -66,6 +67,15 @@ sudo apt install gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
 
 Validasi URL, kebijakan izin, navigasi shell, dan konfigurasi CSP dicakup oleh test di `src-tauri/src/whatsapp.rs` dan `src-tauri/src/lib.rs` (`cargo test`).
 
+## Reliabilitas & diagnosa
+
+- **Shutdown bersih:** tray Quit, penutupan jendela biasa (saat close-to-tray nonaktif), dan permintaan keluar dari OS memakai satu rutinitas idempoten: menolak unduhan baru, menutup child webview WhatsApp, menghapus berkas unduhan parsial, lalu melakukan checkpoint WAL SQLite (`PRAGMA wal_checkpoint(TRUNCATE)`) sebelum proses keluar. Menu tray tidak lagi memanggil `exit(0)` secara langsung.
+- **Log lokal berotasi (DGN-01):** log ditulis ke `logs/antara.log` di direktori data aplikasi (Linux: `~/.local/share/com.antara.app/logs/antara.log`) dan dirotasi pada 1 MiB dengan tiga arsip (`antara.log.1`–`antara.log.3`). Level log dapat diatur lewat `ANTARA_LOG` atau `RUST_LOG` (default `info`). Query string dan fragment URL di-redact, dan isi pesan maupun notifikasi tidak pernah dicatat.
+- **Pemulihan crash (DGN-02):** panic hook Rust menulis detail lokasi panic ke log dan penanda `logs/last-crash.json`. Saat startup berikutnya Antara menampilkan dialog pemulihan yang ramah, mencatat kejadian ke log, lalu menghapus penanda tersebut.
+- **Hapus akun aman:** `delete_account` menunggu penutupan webview selesai diproses di main thread sebelum menghapus profil di thread terpisah, dengan retry untuk mengatasi berkas profil yang sempat terkunci atau dibuat ulang oleh proses webview yang sedang berhenti. Skenario race ini diuji di `src-tauri/src/whatsapp.rs`.
+
+Rotasi log, penanda crash, redaksi URL, checkpoint WAL SQLite, dan retry penghapusan profil dicakup oleh test di `src-tauri/src/diagnostics.rs`, `src-tauri/src/db.rs`, dan `src-tauri/src/whatsapp.rs`.
+
 ## Panggilan suara & video
 
 Antara memakai webview bawaan OS. Dukungan panggilan mengikuti engine tersebut dan belum sama di semua platform:
@@ -107,6 +117,7 @@ cd src-tauri && cargo clippy --tests -- -D warnings
 │   ├── src/lib.rs        # setup Tauri, state aplikasi, command IPC
 │   ├── src/whatsapp.rs   # webview WhatsApp, init script, izin, download, notifikasi
 │   ├── src/db.rs         # koneksi & skema SQLite
+│   ├── src/diagnostics.rs # log berotasi, panic hook, penanda crash
 │   ├── capabilities/     # izin Tauri (scoped ke window "main")
 │   ├── icons/            # ikon PNG, ICO, ICNS
 │   └── tauri.conf.json

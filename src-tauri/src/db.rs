@@ -144,6 +144,12 @@ pub fn open(path: &Path) -> Result<Connection, DbError> {
     Ok(conn)
 }
 
+/// Flush pending WAL frames into the main database file before shutdown.
+pub fn flush(conn: &Connection) -> Result<(), DbError> {
+    conn.execute_batch("PRAGMA optimize; PRAGMA wal_checkpoint(TRUNCATE);")?;
+    Ok(())
+}
+
 pub fn list_accounts(conn: &Connection) -> Result<Vec<Account>, DbError> {
     let sql = format!(
         "SELECT {ACCOUNT_COLUMNS} FROM accounts ORDER BY sort_order ASC, CAST(id AS INTEGER) ASC"
@@ -477,5 +483,21 @@ mod tests {
             set_setting(&conn, "  ", "1"),
             Err(DbError::InvalidInput(_))
         ));
+    }
+
+    #[test]
+    fn flush_checkpoints_wal_to_disk() {
+        let dir = std::env::temp_dir().join(format!("antara-db-flush-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("accounts.db");
+        let conn = open(&path).unwrap();
+        set_setting(&conn, "appearance.theme", "\"dark\"").unwrap();
+        flush(&conn).unwrap();
+
+        let wal = dir.join("accounts.db-wal");
+        assert!(!wal.exists() || std::fs::metadata(&wal).unwrap().len() == 0);
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

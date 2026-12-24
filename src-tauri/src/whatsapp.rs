@@ -1,7 +1,9 @@
 use std::collections::{HashMap, HashSet};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tauri::webview::{DownloadEvent, NewWindowResponse, PageLoadEvent, PermissionKind, PermissionResponse};
@@ -238,6 +240,37 @@ fn last_save_directories() -> &'static Mutex<HashMap<String, PathBuf>> {
     DIRS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// Downloads that were accepted by the download handler but have not finished
+/// yet, keyed by source URL (in memory only; never logged). The value keeps the
+/// account id and destination path so shutdown can remove partial files.
+fn active_downloads() -> &'static Mutex<HashMap<String, (String, PathBuf)>> {
+    static DOWNLOADS: OnceLock<Mutex<HashMap<String, (String, PathBuf)>>> = OnceLock::new();
+    DOWNLOADS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub fn take_active_downloads() -> Vec<(String, PathBuf)> {
+    active_downloads()
+        .lock()
+        .map(|mut downloads| downloads.drain().map(|(_, value)| value).collect())
+        .unwrap_or_default()
+}
+
+/// Delete partially written files left behind by downloads interrupted during
+/// shutdown. Returns how many files were removed.
+pub fn remove_incomplete_downloads(downloads: Vec<(String, PathBuf)>) -> usize {
+    let mut removed = 0;
+    for (account_id, path) in downloads {
+        match std::fs::remove_file(&path) {
+            Ok(()) => removed += 1,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => {
+                log::warn!("failed to remove incomplete download for account {account_id}: {err}");
+            }
+        }
+    }
+    removed
+}
+
 pub fn forget_account_runtime(account_id: &str) {
     if let Ok(mut set) = hidden_accounts().lock() {
         set.remove(account_id);
@@ -310,12 +343,49 @@ pub fn profile_dir(data_dir: &Path, account_id: &str) -> PathBuf {
     data_dir.join("profiles").join(account_id)
 }
 
+const PROFILE_REMOVE_ATTEMPTS: usize = 25;
+const PROFILE_REMOVE_RETRY_DELAY: Duration = Duration::from_millis(80);
+
+fn remove_with_retry(
+    mut remove: impl FnMut() -> io::Result<()>,
+    attempts: usize,
+    delay: Duration,
+) -> io::Result<()> {
+    let mut last_error = None;
+    for attempt in 0..attempts.max(1) {
+        match remove() {
+            Ok(()) => return Ok(()),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => {
+                last_error = Some(err);
+                if attempt + 1 < attempts.max(1) {
+                    std::thread::sleep(delay);
+                }
+            }
+        }
+    }
+    Err(last_error.unwrap_or_else(|| io::Error::other("failed to remove profile directory")))
+}
+
+fn remove_dir_with_retry(dir: &Path, attempts: usize, delay: Duration) -> io::Result<()> {
+    remove_with_retry(|| std::fs::remove_dir_all(dir), attempts, delay)
+}
+
+/// Remove an account profile. A closing WebKit web process can briefly keep
+/// files in the profile locked or recreate them, so retry instead of failing on
+/// the first attempt and leaving an orphaned profile behind.
 pub fn remove_profile_dir(data_dir: &Path, account_id: &str) {
     let dir = profile_dir(data_dir, account_id);
-    if dir.exists() {
-        if let Err(err) = std::fs::remove_dir_all(&dir) {
-            log::warn!("failed to remove profile dir {}: {err}", dir.display());
-        }
+    if let Err(err) = remove_dir_with_retry(
+        &dir,
+        PROFILE_REMOVE_ATTEMPTS,
+        PROFILE_REMOVE_RETRY_DELAY,
+    ) {
+        log::warn!(
+            "failed to remove profile dir {} after {} attempts: {err}",
+            dir.display(),
+            PROFILE_REMOVE_ATTEMPTS
+        );
     }
 }
 
@@ -1189,7 +1259,10 @@ fn ensure_account_webview<R: Runtime>(
                 true
             } else {
                 let _ = open_external_https(url);
-                log::debug!("blocked navigation outside WhatsApp host for account {account_id_nav}: {url}");
+                log::debug!(
+                    "blocked navigation outside WhatsApp host for account {account_id_nav}: {}",
+                    crate::diagnostics::sanitized_url(url)
+                );
                 false
             }
         })
@@ -1206,7 +1279,9 @@ fn ensure_account_webview<R: Runtime>(
                 media_debug_log(&format!(
                     "permission {} {} -> {:?}",
                     request,
-                    url.as_ref().map(Url::as_str).unwrap_or("-"),
+                    url.as_ref()
+                        .map(crate::diagnostics::sanitized_url)
+                        .unwrap_or_else(|| "-".into()),
                     response
                 ));
             }
@@ -1263,7 +1338,13 @@ fn ensure_account_webview<R: Runtime>(
         })
         .on_download(move |wv, event| {
             match event {
-                DownloadEvent::Requested { url: _, destination } => {
+                DownloadEvent::Requested { url, destination } => {
+                    if crate::is_shutting_down() {
+                        log::info!(
+                            "denied download request for account {account_id_dl} during shutdown"
+                        );
+                        return false;
+                    }
                     let prefs = current_download_preferences(&wv);
                     let sanitized = sanitize_download_path(&prefs.directory, destination);
                     let suggested_name = sanitized
@@ -1329,7 +1410,13 @@ fn ensure_account_webview<R: Runtime>(
                         .and_then(|s| s.to_str())
                         .unwrap_or("download")
                         .to_string();
-                    *destination = target;
+                    *destination = target.clone();
+                    if let Ok(mut downloads) = active_downloads().lock() {
+                        downloads.insert(
+                            url.to_string(),
+                            (account_id_dl.clone(), target),
+                        );
+                    }
                     let _ = app_for_dl.emit_to(
                         "shell",
                         "wa://download",
@@ -1343,10 +1430,13 @@ fn ensure_account_webview<R: Runtime>(
                     );
                 }
                 DownloadEvent::Finished {
-                    url: _,
+                    url,
                     path,
                     success,
                 } => {
+                    if let Ok(mut downloads) = active_downloads().lock() {
+                        downloads.remove(url.as_str());
+                    }
                     let filename = path
                         .as_ref()
                         .and_then(|p| p.file_name())
@@ -2560,5 +2650,87 @@ mod tests {
             sanitize_download_path(dir, Path::new("report\0.pdf")),
             dir.join("report.pdf")
         );
+    }
+
+    #[test]
+    fn retries_transient_profile_removal_failures() {
+        let mut calls = 0;
+        let result = remove_with_retry(
+            || {
+                calls += 1;
+                if calls < 3 {
+                    Err(io::Error::new(io::ErrorKind::PermissionDenied, "still in use"))
+                } else {
+                    Ok(())
+                }
+            },
+            5,
+            Duration::from_millis(1),
+        );
+        assert!(result.is_ok());
+        assert_eq!(calls, 3);
+
+        let mut failed_calls = 0;
+        let result = remove_with_retry(
+            || {
+                failed_calls += 1;
+                Err(io::Error::new(io::ErrorKind::PermissionDenied, "locked"))
+            },
+            3,
+            Duration::from_millis(1),
+        );
+        assert!(result.is_err());
+        assert_eq!(failed_calls, 3);
+    }
+
+    #[test]
+    fn removes_incomplete_downloads_and_ignores_missing_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "antara-download-cleanup-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let partial = dir.join("partial.bin");
+        std::fs::write(&partial, b"partial").unwrap();
+        let missing = dir.join("missing.bin");
+
+        let removed = remove_incomplete_downloads(vec![
+            ("1".into(), partial.clone()),
+            ("2".into(), missing),
+        ]);
+        assert_eq!(removed, 1);
+        assert!(!partial.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remove_profile_dir_retries_while_profile_is_still_locked() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(format!(
+            "antara-profile-race-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let data_dir = root.join("data");
+        let dir = profile_dir(&data_dir, "7");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Cookies"), b"session").unwrap();
+
+        let profiles = dir.parent().unwrap().to_path_buf();
+        std::fs::set_permissions(&profiles, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let unlock = profiles.clone();
+        let restorer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(60));
+            std::fs::set_permissions(&unlock, std::fs::Permissions::from_mode(0o755)).unwrap();
+        });
+
+        remove_profile_dir(&data_dir, "7");
+        restorer.join().unwrap();
+
+        assert!(!dir.exists(), "profile dir should be removed after retry");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

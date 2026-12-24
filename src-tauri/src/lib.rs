@@ -1,18 +1,30 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+use std::time::Duration;
 
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::webview::NewWindowResponse;
-use tauri::{Emitter, LogicalPosition, LogicalSize, Manager, Url, WebviewBuilder, WebviewUrl, Window, WindowEvent};
+use tauri::{
+    Emitter, LogicalPosition, LogicalSize, Manager, RunEvent, Url, WebviewBuilder, WebviewUrl,
+    Window, WindowEvent,
+};
 
 mod db;
+mod diagnostics;
 mod whatsapp;
 
 pub const SCHEMA_VERSION: i64 = 2;
+
+static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn is_shutting_down() -> bool {
+    SHUTTING_DOWN.load(Ordering::SeqCst)
+}
 
 pub struct AppState {
     pub db: Mutex<Connection>,
@@ -181,19 +193,81 @@ fn update_account(
     Ok(updated)
 }
 
+/// Close an account webview and wait until the runtime has actually removed
+/// it on the main thread before deleting its profile directory.
+fn close_webview_and_wait(app: &tauri::AppHandle, label: &str) {
+    if let Some(wv) = app.get_webview(label) {
+        let _ = wv.hide();
+        if let Err(err) = wv.close() {
+            log::warn!("failed to close webview {label}: {err}");
+        }
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    if app
+        .run_on_main_thread(move || {
+            let _ = tx.send(());
+        })
+        .is_ok()
+    {
+        let _ = rx.recv_timeout(Duration::from_secs(2));
+    }
+}
+
+/// Flush SQLite, close WhatsApp child webviews and remove partial downloads.
+/// Safe to call more than once; only the first call performs the work.
+fn perform_clean_shutdown(app: &tauri::AppHandle) {
+    if SHUTTING_DOWN.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    log::info!("starting clean shutdown");
+
+    let pending_downloads = whatsapp::take_active_downloads();
+    let mut closed = 0usize;
+    for (label, wv) in app.webviews() {
+        if !label.starts_with("wa-") {
+            continue;
+        }
+        let _ = wv.hide();
+        match wv.close() {
+            Ok(()) => closed += 1,
+            Err(err) => log::warn!("failed to close webview {label} during shutdown: {err}"),
+        }
+    }
+    log::info!("closed {closed} WhatsApp webview(s)");
+
+    let removed = whatsapp::remove_incomplete_downloads(pending_downloads);
+    if removed > 0 {
+        log::info!("removed {removed} incomplete download file(s)");
+    }
+
+    if let Some(state) = app.try_state::<AppState>() {
+        match state.db.lock() {
+            Ok(conn) => match db::flush(&conn) {
+                Ok(()) => log::info!("flushed SQLite database"),
+                Err(err) => log::warn!("failed to flush SQLite database: {err}"),
+            },
+            Err(_) => log::warn!("failed to lock database during shutdown"),
+        }
+    }
+
+    log::info!("clean shutdown complete");
+}
+
 #[tauri::command]
-fn delete_account(
+async fn delete_account(
     state: tauri::State<'_, AppState>,
     app: tauri::AppHandle,
     id: String,
 ) -> Result<(), String> {
-    if let Some(wv) = app.get_webview(&whatsapp::webview_label(&id)) {
-        let _ = wv.hide();
-        let _ = wv.close();
-    }
+    let data_dir = state.data_dir.clone();
+    close_webview_and_wait(&app, &whatsapp::webview_label(&id));
     with_db(&state, |conn| db::delete_account(conn, &id))?;
-    whatsapp::remove_profile_dir(&state.data_dir, &id);
     whatsapp::forget_account_runtime(&id);
+    tauri::async_runtime::spawn_blocking(move || {
+        whatsapp::remove_profile_dir(&data_dir, &id);
+    })
+    .await
+    .map_err(|err| format!("Failed to delete account profile: {err}"))?;
     Ok(())
 }
 
@@ -269,7 +343,7 @@ pub fn run() {
             }
         }
     }
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    diagnostics::install_panic_hook();
 
     tauri::Builder::default()
         // Must be the first plugin: a second launch forwards its arguments
@@ -285,10 +359,33 @@ pub fn run() {
         }))
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
+            let log_dir = diagnostics::init(&data_dir).unwrap_or_else(|err| {
+                eprintln!("{err}");
+                diagnostics::log_dir(&data_dir)
+            });
             let conn = init_db(&data_dir).map_err(|err| {
                 log::error!("failed to initialise database: {err}");
                 Box::<dyn std::error::Error>::from(err)
             })?;
+
+            if let Some(crash) = diagnostics::take_crash_record(&log_dir) {
+                log::warn!(
+                    "recovered from previous crash at {} ({}) at {}: {}",
+                    crash.timestamp,
+                    crash.version,
+                    crash.location,
+                    crash.message
+                );
+                let message = format!(
+                    "Antara closed unexpectedly last time.\n\nDiagnostic details were saved to:\n{}\n\nThe app has recovered and you can continue normally. If this keeps happening, please include the log file when reporting the issue.",
+                    diagnostics::log_file_path(&log_dir).display()
+                );
+                let _ = rfd::MessageDialog::new()
+                    .set_title("Antara recovered from a crash")
+                    .set_description(message)
+                    .set_level(rfd::MessageLevel::Warning)
+                    .show();
+            }
 
             let close_to_tray_conn = conn;
             let minimize_on_start = db::get_settings(&close_to_tray_conn)
@@ -319,12 +416,18 @@ pub fn run() {
                 .on_navigation(|url| {
                     let allowed = is_allowed_shell_url(url);
                     if !allowed {
-                        log::warn!("blocked shell navigation to disallowed URL: {url}");
+                        log::warn!(
+                            "blocked shell navigation to disallowed URL: {}",
+                            diagnostics::sanitized_url(url)
+                        );
                     }
                     allowed
                 })
                 .on_new_window(|url, _features| {
-                    log::warn!("blocked shell new-window request: {url}");
+                    log::warn!(
+                        "blocked shell new-window request: {}",
+                        diagnostics::sanitized_url(&url)
+                    );
                     NewWindowResponse::Deny
                 });
             #[cfg(target_os = "windows")]
@@ -381,6 +484,7 @@ pub fn run() {
                         let _ = app_handle.emit_to("shell", "antara://open-settings", ());
                     }
                     "tray-quit" => {
+                        perform_clean_shutdown(app_handle);
                         app_handle.exit(0);
                     }
                     _ => {}
@@ -394,6 +498,9 @@ pub fn run() {
                 return;
             }
             if let WindowEvent::CloseRequested { api, .. } = event {
+                if is_shutting_down() {
+                    return;
+                }
                 let hide_to_tray = if let Some(state) = window.try_state::<AppState>() {
                     state
                         .db
@@ -409,6 +516,8 @@ pub fn run() {
                 if hide_to_tray {
                     api.prevent_close();
                     let _ = window.hide();
+                } else {
+                    perform_clean_shutdown(window.app_handle());
                 }
             }
         })
@@ -427,8 +536,13 @@ pub fn run() {
             whatsapp::open_whatsapp_chat,
             whatsapp::apply_whatsapp_customization,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Antara");
+        .build(tauri::generate_context!())
+        .expect("error while running Antara")
+        .run(|app_handle, event| {
+            if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
+                perform_clean_shutdown(app_handle);
+            }
+        });
 }
 
 #[cfg(test)]

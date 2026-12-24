@@ -37,10 +37,10 @@ Status saat ini: **alpha / closed beta** — belum layak rilis publik stabil.
 - [x] Tambahkan test keamanan untuk validasi URL dan permission.
 
 ### Reliabilitas & diagnosa
-- [ ] Shutdown bersih saat tray Quit (tutup webview, hentikan download, flush SQLite; jangan langsung `exit(0)`).
-- [ ] Tambahkan log file lokal dengan rotasi; jangan rekam isi pesan (DGN-01).
-- [ ] Tangani panic/crash dengan log dan dialog ramah saat startup berikutnya (DGN-02).
-- [ ] Uji hapus akun saat webview masih aktif (race penghapusan direktori profil).
+- [x] Shutdown bersih saat tray Quit (tutup webview, hentikan download, flush SQLite; jangan langsung `exit(0)`). — rutinitas shutdown idempoten menolak unduhan baru, menutup child webview `wa-*`, menghapus berkas unduhan parsial, dan menjalankan `PRAGMA wal_checkpoint(TRUNCATE)` sebelum keluar; juga dipanggil saat close-to-tray nonaktif dan `ExitRequested`.
+- [x] Tambahkan log file lokal dengan rotasi; jangan rekam isi pesan (DGN-01). — `logs/antara.log`, rotasi 1 MiB dengan tiga arsip, level lewat `ANTARA_LOG`/`RUST_LOG`, query/fragment URL di-redact.
+- [x] Tangani panic/crash dengan log dan dialog ramah saat startup berikutnya (DGN-02). — panic hook menulis log + `logs/last-crash.json`; startup berikutnya menampilkan dialog pemulihan lalu menghapus penanda.
+- [x] Uji hapus akun saat webview masih aktif (race penghapusan direktori profil). — `delete_account` menunggu barrier main thread setelah menutup webview, menghapus profil di thread terpisah dengan retry, dan test race ada di `src-tauri/src/whatsapp.rs`.
 
 ## P1 — Wajib sebelum rilis stabil
 
