@@ -140,7 +140,7 @@ export async function fetchAppInfo(): Promise<AppInfo> {
   }
   return {
     name: "Antara",
-    version: "0.1.5",
+    version: "0.2.0-beta.1",
     dataDir: "Browser preview mode (localStorage)",
     schemaVersion: 2,
     platform: "Browser preview",

@@ -13,14 +13,12 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import type { Account, AppInfo, SettingsMap } from "../types";
-import { openExternalUrl } from "../lib/api";
 import { DEFAULT_SETTINGS, SHORTCUTS } from "../lib/presets";
 import {
   NOTIFICATION_SOUND_OPTIONS,
   isNotificationSoundId,
   playNotificationSound,
 } from "../lib/sounds";
-import type { UpdateStatus } from "../lib/update";
 import { cn } from "../lib/utils";
 import { Brand } from "../components/Brand";
 import { inputClassName } from "../components/primitives/input";
@@ -36,7 +34,7 @@ const SECTIONS = [
   { id: "privacy", label: "Privacy & network", icon: ShieldCheck },
   { id: "custom", label: "Custom CSS / JS", icon: Code2 },
   { id: "shortcuts", label: "Shortcuts", icon: Keyboard },
-  { id: "about", label: "About & updates", icon: Info },
+  { id: "about", label: "About", icon: Info },
 ] as const;
 
 type SectionId = (typeof SECTIONS)[number]["id"];
@@ -75,7 +73,7 @@ const SECTION_HEAD: Record<SectionId, { title: string; description: string }> = 
     description: "Default keyboard combinations for switching accounts and locking sessions.",
   },
   about: {
-    title: "About & updates",
+    title: "About",
     description: "Version, system webview runtime, license, and local SQLite storage details.",
   },
 };
@@ -87,8 +85,6 @@ type SettingsViewProps = {
   onAccountSoundChange: (account: Account, sound: string | null) => Promise<void>;
   onNotify: (message: string) => void;
   appInfo: AppInfo | null;
-  updateStatus: UpdateStatus;
-  onCheckUpdates: () => void;
 };
 
 const SETTING_ROW =
@@ -236,8 +232,6 @@ export function SettingsView({
   onAccountSoundChange,
   onNotify,
   appInfo,
-  updateStatus,
-  onCheckUpdates,
 }: SettingsViewProps) {
   const [section, setSection] = useState<SectionId>("appearance");
   const [codeTab, setCodeTab] = useState<"css" | "js">("css");
@@ -792,21 +786,7 @@ export function SettingsView({
         );
 
       case "about": {
-        const version = appInfo?.version ?? "0.1.5";
-        const checkedLabel =
-          "checkedAt" in updateStatus
-            ? `Last checked ${new Date(updateStatus.checkedAt).toLocaleString()}`
-            : null;
-        let updateSummary = "Not checked yet.";
-        if (updateStatus.state === "checking") {
-          updateSummary = "Checking official GitHub releases…";
-        } else if (updateStatus.state === "up-to-date") {
-          updateSummary = `Up to date · v${version} is the latest release.`;
-        } else if (updateStatus.state === "available") {
-          updateSummary = `Version ${updateStatus.info.latestVersion} is available on GitHub.`;
-        } else if (updateStatus.state === "error") {
-          updateSummary = updateStatus.message;
-        }
+        const version = appInfo?.version ?? "0.2.0-beta.1";
 
         return (
           <>
@@ -819,47 +799,9 @@ export function SettingsView({
               with Tauri 2, Rust, and React on the system webview. Inspired by ZapZap.
             </p>
             <div className="mt-3">
-              <SettingRow
-                title="Updates"
-                description={
-                  checkedLabel ? `${updateSummary} · ${checkedLabel}` : updateSummary
-                }
-              >
-                <div className="flex items-center justify-end flex-wrap gap-2 max-900:justify-start">
-                  {updateStatus.state === "available" && (
-                    <Pill tone="action">v{updateStatus.info.latestVersion} available</Pill>
-                  )}
-                  {updateStatus.state === "available" && (
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      onClick={() => {
-                        if (updateStatus.state !== "available") return;
-                        void openExternalUrl(updateStatus.info.releaseUrl).catch((error) => {
-                          onNotify(
-                            error instanceof Error
-                              ? error.message
-                              : "Couldn't open the release page.",
-                          );
-                        });
-                      }}
-                    >
-                      Download update
-                    </Button>
-                  )}
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    disabled={updateStatus.state === "checking"}
-                    onClick={onCheckUpdates}
-                  >
-                    {updateStatus.state === "checking" ? "Checking..." : "Check now"}
-                  </Button>
-                </div>
-              </SettingRow>
               <SettingRow title="App version">
                 <span className="text-[13px] leading-normal text-ink text-right max-900:text-left">
-                  {appInfo?.version ?? "0.1.5"}
+                  {version}
                 </span>
               </SettingRow>
               <SettingRow title="Platform">
@@ -891,8 +833,8 @@ export function SettingsView({
             <p className={PANEL_NOTE}>
               <Info size={16} aria-hidden="true" />
               <span>
-                Zero telemetry build. Update checks only read public GitHub release
-                metadata, silently and without sending account data.
+                Zero telemetry build. This beta does not check for updates or send usage
+                data.
               </span>
             </p>
           </>

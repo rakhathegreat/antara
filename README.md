@@ -59,7 +59,7 @@ sudo apt install gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
 
 ## Keamanan
 
-- **CSP ketat pada shell webview** (`tauri.conf.json`): skrip hanya boleh berasal dari aset aplikasi (`script-src 'self'`, tanpa `'unsafe-inline'`/`'unsafe-eval'` di build produksi), `object-src`/`frame-src` diblokir, dan koneksi keluar dibatasi ke IPC Tauri serta endpoint cek update GitHub. Mode pengembangan memakai `devCsp` terpisah yang mengizinkan Vite HMR.
+- **CSP ketat pada shell webview** (`tauri.conf.json`): skrip hanya boleh berasal dari aset aplikasi (`script-src 'self'`, tanpa `'unsafe-inline'`/`'unsafe-eval'` di build produksi), `object-src`/`frame-src` diblokir, dan koneksi keluar dibatasi ke IPC Tauri. Mode pengembangan memakai `devCsp` terpisah yang mengizinkan Vite HMR.
 - **Navigasi shell terkunci** ke origin lokal aplikasi (`tauri://localhost` atau `tauri.localhost`; `http://localhost:1420` hanya saat dev). Permintaan jendela baru dari shell ditolak.
 - **Navigasi webview WhatsApp** hanya mengizinkan HTTPS ke host WhatsApp pada port default (ditambah `about:blank` sebagai dokumen awal). Navigasi top-level `data:`/`blob:` ditolak; tautan eksternal hanya dibuka di browser sistem bila berskema HTTPS.
 - **Izin sensitif** (kamera, mikrofon, display-capture, notifikasi, clipboard) hanya diberikan otomatis ke origin utama `https://web.whatsapp.com`; origin lain, subdomain, port non-standar, dan `data:`/`blob:` ditolak.

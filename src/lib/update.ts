@@ -12,6 +12,7 @@ export type UpdateStatus =
   | { state: "available"; info: UpdateInfo; checkedAt: string }
   | { state: "error"; message: string; checkedAt: string };
 
+// Disabled for 0.2.0-beta.1; kept for a future release once the repository is configured.
 // Override at build time with VITE_ANTARA_UPDATE_REPO="owner/repo".
 const UPDATE_REPO = (
   (import.meta.env.VITE_ANTARA_UPDATE_REPO as string | undefined) ?? "antara-app/antara"

@@ -15,7 +15,7 @@ Status saat ini: **alpha / closed beta** — belum layak rilis publik stabil.
   - [x] `performance.persistentCookies`.
   - [x] `privacy.strictProxy` dan `privacy.webrtcShield`.
 - [x] Implementasikan shortcut `Ctrl+Shift+H` (hide to tray) atau hapus dari daftar Shortcuts.
-- [x] Implementasikan update checker (UPD-01/UPD-02).
+- [x] Implementasikan update checker (UPD-01/UPD-02). — dinonaktifkan sementara di `0.2.0-beta.1` (tanpa pengecekan otomatis, UI, atau izin CSP ke GitHub).
 
 ### Stabilitas
 - [x] Tambahkan `tauri-plugin-single-instance`; instance kedua fokus ke window yang sudah berjalan.

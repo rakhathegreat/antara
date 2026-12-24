@@ -2,6 +2,13 @@
 
 Semua perubahan penting pada Antara dicatat di file ini. Format mengikuti [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) dan versi mengikuti [Semantic Versioning](https://semver.org/).
 
+## [0.2.0-beta.1] - 2026-12-24
+
+### Diubah
+
+- Update checker dinonaktifkan sementara untuk beta: tidak ada pengecekan rilis otomatis, tombol "Check now" dihapus dari Settings, dan CSP tidak lagi mengizinkan koneksi ke `api.github.com`.
+- Versi aplikasi dinaikkan ke `0.2.0-beta.1` pada `package.json`, Cargo, dan `tauri.conf.json`.
+
 ## [0.1.5] - 2026-12-24
 
 ### Ditambahkan
