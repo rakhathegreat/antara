@@ -17,8 +17,9 @@ Fondasi dan fitur inti sudah berjalan:
 - Notifikasi native, DND per akun, penyamaran nama, serta nada notifikasi per akun
 - Unduhan, proxy per akun, zoom, tema WhatsApp, custom CSS/JS, shortcut, dan kunci sesi
 - Identitas browser serta jalur OS-specific (tautan eksternal, direktori unduhan, izin media) yang mengikuti Linux, Windows, atau macOS
+- Hardening keamanan: CSP ketat untuk shell, navigasi shell terkunci ke aset lokal, validasi URL webview, dan izin sensitif yang dibatasi ke origin utama WhatsApp
 
-Tahap saat ini berada di transisi dari Fase 2 (fitur penuh) menuju Fase 3–4 PRD. Pekerjaan utama yang tersisa adalah hardening dan packaging: CSP dan validasi URL, shutdown bersih, paket rilis, CI, serta pengujian manual di sesi grafis nyata (lihat `TASK.md`).
+Tahap saat ini berada di transisi dari Fase 2 (fitur penuh) menuju Fase 3–4 PRD. Pekerjaan utama yang tersisa adalah reliabilitas dan diagnosa, packaging rilis, CI, serta pengujian manual di sesi grafis nyata (lihat `TASK.md`).
 
 ## Prasyarat
 
@@ -54,6 +55,16 @@ sudo apt install gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
 
 - Xcode Command Line Tools
 - WKWebView dari sistem (WebRTC tersedia pada macOS versi terbaru)
+
+## Keamanan
+
+- **CSP ketat pada shell webview** (`tauri.conf.json`): skrip hanya boleh berasal dari aset aplikasi (`script-src 'self'`, tanpa `'unsafe-inline'`/`'unsafe-eval'` di build produksi), `object-src`/`frame-src` diblokir, dan koneksi keluar dibatasi ke IPC Tauri serta endpoint cek update GitHub. Mode pengembangan memakai `devCsp` terpisah yang mengizinkan Vite HMR.
+- **Navigasi shell terkunci** ke origin lokal aplikasi (`tauri://localhost` atau `tauri.localhost`; `http://localhost:1420` hanya saat dev). Permintaan jendela baru dari shell ditolak.
+- **Navigasi webview WhatsApp** hanya mengizinkan HTTPS ke host WhatsApp pada port default (ditambah `about:blank` sebagai dokumen awal). Navigasi top-level `data:`/`blob:` ditolak; tautan eksternal hanya dibuka di browser sistem bila berskema HTTPS.
+- **Izin sensitif** (kamera, mikrofon, display-capture, notifikasi, clipboard) hanya diberikan otomatis ke origin utama `https://web.whatsapp.com`; origin lain, subdomain, port non-standar, dan `data:`/`blob:` ditolak.
+- **Isolasi akun**: setiap akun memakai direktori profil webview sendiri, dan capability Tauri untuk webview remote tidak memberi akses filesystem/shell/process.
+
+Validasi URL, kebijakan izin, navigasi shell, dan konfigurasi CSP dicakup oleh test di `src-tauri/src/whatsapp.rs` dan `src-tauri/src/lib.rs` (`cargo test`).
 
 ## Panggilan suara & video
 

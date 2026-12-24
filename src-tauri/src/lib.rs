@@ -6,7 +6,8 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
-use tauri::{Emitter, LogicalPosition, LogicalSize, Manager, WebviewBuilder, WebviewUrl, Window, WindowEvent};
+use tauri::webview::NewWindowResponse;
+use tauri::{Emitter, LogicalPosition, LogicalSize, Manager, Url, WebviewBuilder, WebviewUrl, Window, WindowEvent};
 
 mod db;
 mod whatsapp;
@@ -224,6 +225,26 @@ fn init_db(data_dir: &Path) -> Result<Connection, db::DbError> {
     db::open(&data_dir.join("accounts.db"))
 }
 
+/// The shell only ever renders Antara's bundled assets (or the local Vite dev
+/// server while developing). Any attempt to navigate the privileged shell
+/// webview to an external origin is rejected.
+fn is_allowed_shell_url_with_dev(url: &Url, dev: bool) -> bool {
+    match (url.scheme(), url.host_str()) {
+        ("tauri", Some("localhost")) => url.port().is_none(),
+        ("http", Some("tauri.localhost")) | ("https", Some("tauri.localhost")) => {
+            url.port().is_none()
+        }
+        ("http", Some("localhost")) | ("http", Some("127.0.0.1")) if dev => {
+            url.port() == Some(1420)
+        }
+        _ => false,
+    }
+}
+
+pub(crate) fn is_allowed_shell_url(url: &Url) -> bool {
+    is_allowed_shell_url_with_dev(url, tauri::is_dev())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Media diagnostics are opt-in (ANTARA_MEDIA_DIAG=1). Per-frame GStreamer
@@ -294,7 +315,18 @@ pub fn run() {
 
             let shell_builder = WebviewBuilder::new("shell", WebviewUrl::App("index.html".into()))
                 .devtools(false)
-                .auto_resize();
+                .auto_resize()
+                .on_navigation(|url| {
+                    let allowed = is_allowed_shell_url(url);
+                    if !allowed {
+                        log::warn!("blocked shell navigation to disallowed URL: {url}");
+                    }
+                    allowed
+                })
+                .on_new_window(|url, _features| {
+                    log::warn!("blocked shell new-window request: {url}");
+                    NewWindowResponse::Deny
+                });
             #[cfg(target_os = "windows")]
             let shell_builder =
                 shell_builder.additional_browser_args(WINDOWS_WEBVIEW_BROWSER_ARGS);
@@ -397,4 +429,70 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running Antara");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shell_navigation_is_limited_to_local_app_origins() {
+        for allowed in [
+            "tauri://localhost/index.html",
+            "http://tauri.localhost/index.html",
+            "https://tauri.localhost/index.html",
+        ] {
+            let url = Url::parse(allowed).unwrap();
+            assert!(
+                is_allowed_shell_url_with_dev(&url, false),
+                "{allowed} should be allowed in production"
+            );
+        }
+
+        let dev_url = Url::parse("http://localhost:1420/").unwrap();
+        assert!(is_allowed_shell_url_with_dev(&dev_url, true));
+        assert!(!is_allowed_shell_url_with_dev(&dev_url, false));
+        assert!(!is_allowed_shell_url_with_dev(
+            &Url::parse("http://localhost:1421/").unwrap(),
+            true
+        ));
+
+        for blocked in [
+            "https://web.whatsapp.com/",
+            "https://evil.example.com/",
+            "http://tauri.localhost.evil.example/",
+            "https://tauri.localhost.evil.example/",
+            "tauri://evil.example/",
+            "data:text/html,<script>alert(1)</script>",
+            "blob:tauri://localhost/abc",
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+        ] {
+            let url = Url::parse(blocked).unwrap();
+            assert!(
+                !is_allowed_shell_url_with_dev(&url, true),
+                "{blocked} must never be allowed in the shell webview"
+            );
+        }
+    }
+
+    #[test]
+    fn bundled_csp_is_strict_and_blocks_external_scripts() {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let csp = config["app"]["security"]["csp"]
+            .as_str()
+            .expect("production CSP must be configured");
+        assert!(csp.contains("default-src 'self'"));
+        assert!(csp.contains("script-src 'self'"));
+        assert!(csp.contains("object-src 'none'"));
+        assert!(csp.contains("frame-src 'none'"));
+        assert!(!csp.contains("script-src 'self' 'unsafe-inline'"));
+        assert!(!csp.contains("script-src 'self' 'unsafe-eval'"));
+
+        let dev_csp = config["app"]["security"]["devCsp"]
+            .as_str()
+            .expect("development CSP must be configured");
+        assert!(dev_csp.contains("ws://localhost:1420"));
+    }
 }

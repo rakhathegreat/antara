@@ -319,29 +319,40 @@ pub fn remove_profile_dir(data_dir: &Path, account_id: &str) {
     }
 }
 
+/// Top-level navigation may only stay on WhatsApp HTTPS hosts (default port)
+/// or the internal `about:blank` initial document. `data:` and `blob:` URLs
+/// are valid subresource/media URLs but must never become top-level pages in
+/// the privileged child webview.
 pub fn is_allowed_whatsapp_url(url: &Url) -> bool {
     match url.scheme() {
-        "about" | "blob" | "data" => true,
-        "https" => match url.host_str() {
-            Some(host) => {
-                let h = host.to_ascii_lowercase();
-                h == "web.whatsapp.com"
-                    || h == "whatsapp.com"
-                    || h.ends_with(".whatsapp.com")
-                    || h.ends_with(".whatsapp.net")
-                    || h == "wa.me"
+        "about" => url.path() == "blank" && url.host_str().is_none(),
+        "https" => {
+            if url.port_or_known_default() != Some(443) {
+                return false;
             }
-            None => false,
-        },
+            match url.host_str() {
+                Some(host) => {
+                    let h = host.to_ascii_lowercase();
+                    h == "web.whatsapp.com"
+                        || h == "whatsapp.com"
+                        || h.ends_with(".whatsapp.com")
+                        || h.ends_with(".whatsapp.net")
+                        || h == "wa.me"
+                }
+                None => false,
+            }
+        }
         _ => false,
     }
 }
 
 /// Only the primary WhatsApp Web origin may use the camera, microphone,
-/// notifications, clipboard or screen capture. Subdomains and `data:`/`blob:`
-/// pages are navigation targets, not trusted permission origins.
+/// notifications, clipboard or screen capture. Subdomains, non-default ports
+/// and `data:`/`blob:` pages are navigation targets, not trusted permission
+/// origins.
 pub fn is_whatsapp_permission_origin(url: &Url) -> bool {
     url.scheme() == "https"
+        && url.port_or_known_default() == Some(443)
         && url
             .host_str()
             .map(|host| host.eq_ignore_ascii_case("web.whatsapp.com"))
@@ -2137,18 +2148,36 @@ mod tests {
 
     #[test]
     fn allows_only_whatsapp_hosts() {
-        assert!(is_allowed_whatsapp_url(
-            &Url::parse("https://web.whatsapp.com/send?phone=62812").unwrap()
-        ));
-        assert!(is_allowed_whatsapp_url(
-            &Url::parse("https://wa.me/62812").unwrap()
-        ));
-        assert!(!is_allowed_whatsapp_url(
-            &Url::parse("https://evil.example.com").unwrap()
-        ));
-        assert!(!is_allowed_whatsapp_url(
-            &Url::parse("javascript:alert(1)").unwrap()
-        ));
+        for allowed in [
+            "https://web.whatsapp.com/send?phone=62812",
+            "https://whatsapp.com/",
+            "https://chat.whatsapp.com/invite/abc",
+            "https://media.whatsapp.net/file",
+            "https://wa.me/62812",
+            "about:blank",
+        ] {
+            assert!(
+                is_allowed_whatsapp_url(&Url::parse(allowed).unwrap()),
+                "{allowed} should be allowed as a WhatsApp navigation target"
+            );
+        }
+        for blocked in [
+            "https://evil.example.com",
+            "https://web.whatsapp.com.evil.example",
+            "https://web.whatsapp.com:8443/",
+            "http://web.whatsapp.com/",
+            "ftp://web.whatsapp.com/",
+            "javascript:alert(1)",
+            "data:text/html,<script>alert(1)</script>",
+            "blob:https://web.whatsapp.com/1234",
+            "about:srcdoc",
+            "file:///etc/passwd",
+        ] {
+            assert!(
+                !is_allowed_whatsapp_url(&Url::parse(blocked).unwrap()),
+                "{blocked} must not be an allowed top-level navigation"
+            );
+        }
     }
 
     #[test]
@@ -2172,6 +2201,7 @@ mod tests {
             "https://evil.example.com/",
             "https://chat.whatsapp.com/",
             "https://web.whatsapp.com.evil.example/",
+            "https://web.whatsapp.com:8443/",
             "http://web.whatsapp.com/",
             "data:text/html,<script>getUserMedia()</script>",
             "blob:https://web.whatsapp.com/not-an-origin",
@@ -2194,6 +2224,33 @@ mod tests {
             permission_response_for_url(None, PermissionKind::Microphone),
             PermissionResponse::Deny
         );
+
+        // Other permission kinds are never auto-granted, even on the primary origin.
+        for kind in [
+            PermissionKind::Geolocation,
+            PermissionKind::Other,
+        ] {
+            assert_ne!(
+                permission_response_for_url(Some(&primary), kind),
+                PermissionResponse::Allow
+            );
+        }
+        for kind in [
+            PermissionKind::Notifications,
+            PermissionKind::ClipboardRead,
+        ] {
+            assert_eq!(
+                permission_response_for_url(Some(&primary), kind),
+                PermissionResponse::Allow
+            );
+            assert_eq!(
+                permission_response_for_url(
+                    Some(&Url::parse("https://chat.whatsapp.com/").unwrap()),
+                    kind
+                ),
+                PermissionResponse::Deny
+            );
+        }
     }
 
     #[test]

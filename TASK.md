@@ -30,11 +30,11 @@ Status saat ini: **alpha / closed beta** — belum layak rilis publik stabil.
 - [ ] Perbarui README (masih menyebut Tahap 0 / UI placeholder).
 
 ### Keamanan
-- [ ] Pasang CSP ketat di `tauri.conf.json` (saat ini `csp: null`).
-- [ ] Batasi auto-grant kamera/mikrofon/display-capture ke origin WhatsApp utama atau minta izin eksplisit.
-- [ ] Batasi navigasi top-level `data:`/`blob:` di `is_allowed_whatsapp_url`.
-- [ ] Pastikan shell webview tidak bisa navigasi ke origin eksternal.
-- [ ] Tambahkan test keamanan untuk validasi URL dan permission.
+- [x] Pasang CSP ketat di `tauri.conf.json` (saat ini `csp: null`).
+- [x] Batasi auto-grant kamera/mikrofon/display-capture ke origin WhatsApp utama atau minta izin eksplisit.
+- [x] Batasi navigasi top-level `data:`/`blob:` di `is_allowed_whatsapp_url`.
+- [x] Pastikan shell webview tidak bisa navigasi ke origin eksternal.
+- [x] Tambahkan test keamanan untuk validasi URL dan permission.
 
 ### Reliabilitas & diagnosa
 - [ ] Shutdown bersih saat tray Quit (tutup webview, hentikan download, flush SQLite; jangan langsung `exit(0)`).
