@@ -792,7 +792,7 @@ export function SettingsView({
         );
 
       case "about": {
-        const version = appInfo?.version ?? "0.1.0";
+        const version = appInfo?.version ?? "0.1.5";
         const checkedLabel =
           "checkedAt" in updateStatus
             ? `Last checked ${new Date(updateStatus.checkedAt).toLocaleString()}`
@@ -859,7 +859,7 @@ export function SettingsView({
               </SettingRow>
               <SettingRow title="App version">
                 <span className="text-[13px] leading-normal text-ink text-right max-900:text-left">
-                  {appInfo?.version ?? "0.1.0"}
+                  {appInfo?.version ?? "0.1.5"}
                 </span>
               </SettingRow>
               <SettingRow title="Platform">

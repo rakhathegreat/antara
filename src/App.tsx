@@ -231,7 +231,7 @@ export default function App() {
       const timeout = setTimeout(() => controller.abort(), 8000);
       const checkedAt = new Date().toISOString();
       try {
-        const info = await checkForUpdate(appInfo?.version ?? "0.1.0", controller.signal);
+        const info = await checkForUpdate(appInfo?.version ?? "0.1.5", controller.signal);
         setUpdateStatus(
           info
             ? { state: "available", info, checkedAt }
@@ -667,7 +667,7 @@ export default function App() {
           accounts={accounts}
           activeId={activeId}
           view={view}
-          version={appInfo?.version ?? "0.1.0"}
+          version={appInfo?.version ?? "0.1.5"}
           onSelectAccount={handleSelectAccount}
           onNavigate={(target) => setView(target)}
           onAddAccount={() => setDialog({ type: "add" })}
