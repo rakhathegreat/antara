@@ -24,7 +24,6 @@ Status saat ini: **alpha / closed beta** — belum layak rilis publik stabil.
 ### Packaging & rilis
 - [ ] Build dan uji paket `.deb`, `.rpm`, `.AppImage` di sistem bersih.
 - [ ] Periksa `bundle.linux.deb.depends: []` di `tauri.conf.json`; pastikan dependensi webkit2gtk/gtk tetap terdeklarasi (cek dengan `dpkg -I`).
-- [ ] Tambahkan paket Flatpak (`com.antara.app`) atau keluarkan dari lingkup rilis.
 - [ ] Tambahkan file `LICENSE` (GPL-3.0-or-later).
 - [ ] Tambahkan `CHANGELOG.md`, tag semver, dan checksum/signing artefak.
 - [ ] Perbarui README (masih menyebut Tahap 0 / UI placeholder).
@@ -45,11 +44,11 @@ Status saat ini: **alpha / closed beta** — belum layak rilis publik stabil.
 ## P1 — Wajib sebelum rilis stabil
 
 ### CI & QA
-- [ ] Tambahkan GitHub Actions: `cargo fmt --check`, `cargo clippy`, `cargo test`, `tsc --noEmit`, `vite build`, build paket Linux.
-- [ ] Tambahkan smoke test Playwright untuk shell UI.
-- [ ] Uji asap manual di X11 dan Wayland (GNOME, KDE Plasma, XFCE, Cinnamon, sway/Hyprland).
-- [ ] Benchmark RAM dan ukuran paket sesuai target PRD.
-- [ ] Uji multi-akun terisolasi, proxy, notifikasi, download, dan tray di sesi grafis nyata.
+- [x] Tambahkan GitHub Actions: `cargo fmt --check`, `cargo clippy`, `cargo test`, `tsc --noEmit`, `vite build`, build paket Linux dan Windows. — `.github/workflows/ci.yml` menjalankan job frontend (type-check, build, smoke test Playwright), job Rust (`cargo fmt --all -- --check`, `cargo clippy --tests -- -D warnings`, `cargo test`), serta matrix build paket Linux (`.deb`, `.rpm`, `.AppImage`) dan Windows (NSIS, MSI) dengan artefak diunggah.
+- [x] Tambahkan smoke test Playwright untuk shell UI. — `playwright.config.ts` + `tests/e2e/shell.spec.ts`, dijalankan dengan `npm run test:e2e`; mencakup onboarding, validasi nama akun, overview, setelan tema/proxy, shortcut keyboard, kunci sesi, dan seed akun mode preview.
+- [ ] Uji asap manual di X11 dan Wayland (GNOME, KDE Plasma, XFCE, Cinnamon, sway/Hyprland). — belum dijalankan; lingkungan pengembangan saat ini tidak memiliki sesi grafis/display server.
+- [ ] Benchmark RAM dan ukuran paket sesuai target PRD. — belum diukur terhadap ZapZap; butuh sesi grafis nyata untuk RSS idle dan pembanding paket ZapZap.
+- [ ] Uji multi-akun terisolasi, proxy, notifikasi, download, dan tray di sesi grafis nyata. — belum dijalankan; butuh sesi grafis nyata dan login WhatsApp Web.
 
 ## P2 — Fitur PRD yang belum lengkap
 - [ ] Autostart saat login (STR-01).

@@ -6,7 +6,9 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tauri::webview::{DownloadEvent, NewWindowResponse, PageLoadEvent, PermissionKind, PermissionResponse};
+use tauri::webview::{
+    DownloadEvent, NewWindowResponse, PageLoadEvent, PermissionKind, PermissionResponse,
+};
 use tauri::{
     AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Rect, Runtime, Url, Webview,
     WebviewBuilder, WebviewUrl, Window,
@@ -376,11 +378,9 @@ fn remove_dir_with_retry(dir: &Path, attempts: usize, delay: Duration) -> io::Re
 /// the first attempt and leaving an orphaned profile behind.
 pub fn remove_profile_dir(data_dir: &Path, account_id: &str) {
     let dir = profile_dir(data_dir, account_id);
-    if let Err(err) = remove_dir_with_retry(
-        &dir,
-        PROFILE_REMOVE_ATTEMPTS,
-        PROFILE_REMOVE_RETRY_DELAY,
-    ) {
+    if let Err(err) =
+        remove_dir_with_retry(&dir, PROFILE_REMOVE_ATTEMPTS, PROFILE_REMOVE_RETRY_DELAY)
+    {
         log::warn!(
             "failed to remove profile dir {} after {} attempts: {err}",
             dir.display(),
@@ -933,7 +933,11 @@ fn build_init_script(
         },
         notifications_enabled = if notif.enabled { "true" } else { "false" },
         hide_names = if notif.hide_names { "true" } else { "false" },
-        sound_override = if notif.sound_override { "true" } else { "false" },
+        sound_override = if notif.sound_override {
+            "true"
+        } else {
+            "false"
+        },
     )
 }
 
@@ -1029,7 +1033,8 @@ fn build_runtime_patch_js(input: &RuntimePatchInput<'_>) -> String {
     let theme_json = serde_json::to_string(input.wa_theme).unwrap_or_else(|_| "\"system\"".into());
     let css_json = serde_json::to_string(input.custom_css).unwrap_or_else(|_| "\"\"".into());
     let js_json = serde_json::to_string(input.custom_js).unwrap_or_else(|_| "\"\"".into());
-    let label_json = serde_json::to_string(&input.notif.label).unwrap_or_else(|_| "\"Antara\"".into());
+    let label_json =
+        serde_json::to_string(&input.notif.label).unwrap_or_else(|_| "\"Antara\"".into());
     let spellcheck_lang_json = serde_json::to_string(&input.spellcheck.language_tag)
         .unwrap_or_else(|_| "\"en-US\"".into());
 
@@ -1147,12 +1152,32 @@ fn build_runtime_patch_js(input: &RuntimePatchInput<'_>) -> String {
   {media_diag_js}
 }})();"#,
         dnd = if input.dnd { "true" } else { "false" },
-        custom_enabled = if input.custom_enabled { "true" } else { "false" },
+        custom_enabled = if input.custom_enabled {
+            "true"
+        } else {
+            "false"
+        },
         notifications_enabled = if input.notif.enabled { "true" } else { "false" },
-        hide_names = if input.notif.hide_names { "true" } else { "false" },
-        sound_override = if input.notif.sound_override { "true" } else { "false" },
-        spellcheck_enabled = if input.spellcheck.enabled { "true" } else { "false" },
-        webrtc_shield_active = if input.webrtc_shield_active { "true" } else { "false" },
+        hide_names = if input.notif.hide_names {
+            "true"
+        } else {
+            "false"
+        },
+        sound_override = if input.notif.sound_override {
+            "true"
+        } else {
+            "false"
+        },
+        spellcheck_enabled = if input.spellcheck.enabled {
+            "true"
+        } else {
+            "false"
+        },
+        webrtc_shield_active = if input.webrtc_shield_active {
+            "true"
+        } else {
+            "false"
+        },
         media_diag_js = if input.media_diag { MEDIA_DIAG_JS } else { "" },
     )
 }
@@ -1193,8 +1218,8 @@ fn ensure_account_webview<R: Runtime>(
     #[cfg(target_os = "linux")]
     let initial_url = Url::parse("about:blank").map_err(|err| format!("Invalid URL: {err}"))?;
     #[cfg(not(target_os = "linux"))]
-    let initial_url = Url::parse(WHATSAPP_WEB_URL)
-        .map_err(|err| format!("Invalid WhatsApp URL: {err}"))?;
+    let initial_url =
+        Url::parse(WHATSAPP_WEB_URL).map_err(|err| format!("Invalid WhatsApp URL: {err}"))?;
     let wa_theme = parse_setting_string(settings, "appearance.whatsappTheme", "system");
     let custom_enabled = parse_setting_bool(settings, "custom.enabled", false);
     let custom_css = parse_setting_string(settings, "custom.css", "");
@@ -1412,10 +1437,7 @@ fn ensure_account_webview<R: Runtime>(
                         .to_string();
                     *destination = target.clone();
                     if let Ok(mut downloads) = active_downloads().lock() {
-                        downloads.insert(
-                            url.to_string(),
-                            (account_id_dl.clone(), target),
-                        );
+                        downloads.insert(url.to_string(), (account_id_dl.clone(), target));
                     }
                     let _ = app_for_dl.emit_to(
                         "shell",
@@ -1429,11 +1451,7 @@ fn ensure_account_webview<R: Runtime>(
                         },
                     );
                 }
-                DownloadEvent::Finished {
-                    url,
-                    path,
-                    success,
-                } => {
+                DownloadEvent::Finished { url, path, success } => {
                     if let Ok(mut downloads) = active_downloads().lock() {
                         downloads.remove(url.as_str());
                     }
@@ -1461,8 +1479,17 @@ fn ensure_account_webview<R: Runtime>(
         });
 
     let webview = main_window
-        .add_child(builder, LogicalPosition::new(0., 0.), LogicalSize::new(1., 1.))
-        .map_err(|err| format!("Failed to attach WhatsApp webview for {}: {err}", account.name))?;
+        .add_child(
+            builder,
+            LogicalPosition::new(0., 0.),
+            LogicalSize::new(1., 1.),
+        )
+        .map_err(|err| {
+            format!(
+                "Failed to attach WhatsApp webview for {}: {err}",
+                account.name
+            )
+        })?;
     if let Ok(mut modes) = account_persistent_cookies().lock() {
         modes.insert(account.id.clone(), persistent_cookies);
     }
@@ -1552,9 +1579,8 @@ fn show_desktop_notification(title: &str, body: &str) {
     // main thread (and with it the webview callback that triggered this).
     std::thread::spawn(move || {
         let result = (|| -> Result<(), String> {
-            let connection =
-                gio::bus_get_sync(gio::BusType::Session, None::<&gio::Cancellable>)
-                    .map_err(|err| format!("no session bus: {err}"))?;
+            let connection = gio::bus_get_sync(gio::BusType::Session, None::<&gio::Cancellable>)
+                .map_err(|err| format!("no session bus: {err}"))?;
             // No `resident` hint: let alerts expire instead of accumulating.
             // Use a HashMap directly rather than a Variant, so the D-Bus
             // signature stays `a{sv}` instead of wrapping the dictionary in
@@ -1738,10 +1764,7 @@ fn apply_zoom_to_webview<R: Runtime>(wv: &Webview<R>, settings: &HashMap<String,
     let _ = wv.set_zoom(scale);
 }
 
-fn apply_performance_settings<R: Runtime>(
-    wv: &Webview<R>,
-    settings: &HashMap<String, String>,
-) {
+fn apply_performance_settings<R: Runtime>(wv: &Webview<R>, settings: &HashMap<String, String>) {
     #[cfg(target_os = "linux")]
     {
         use webkit2gtk::{
@@ -1803,10 +1826,7 @@ fn apply_performance_settings<R: Runtime>(
     }
 }
 
-fn apply_spellcheck_to_webview<R: Runtime>(
-    wv: &Webview<R>,
-    settings: &HashMap<String, String>,
-) {
+fn apply_spellcheck_to_webview<R: Runtime>(wv: &Webview<R>, settings: &HashMap<String, String>) {
     let config = spellcheck_config(settings);
 
     #[cfg(target_os = "linux")]
@@ -1836,7 +1856,7 @@ fn apply_privacy_to_webview<R: Runtime>(wv: &Webview<R>, settings: &HashMap<Stri
     #[cfg(target_os = "linux")]
     {
         use webkit2gtk::{
-            NetworkProxyMode, NetworkProxySettings, SettingsExt, WebsiteDataManagerExt, WebViewExt,
+            NetworkProxyMode, NetworkProxySettings, SettingsExt, WebViewExt, WebsiteDataManagerExt,
         };
         let proxy_uri = config.proxy_url.clone();
         let strict = config.strict_proxy;
@@ -1865,8 +1885,7 @@ fn apply_privacy_to_webview<R: Runtime>(wv: &Webview<R>, settings: &HashMap<Stri
                         );
                     }
                     None => {
-                        data_manager
-                            .set_network_proxy_settings(NetworkProxyMode::Default, None);
+                        data_manager.set_network_proxy_settings(NetworkProxyMode::Default, None);
                     }
                 }
             }
@@ -1996,7 +2015,13 @@ pub fn sync_whatsapp_views<R: Runtime>(
             // Keep the webview connected for notifications, but stop any
             // background video/audio decoding while the account is hidden.
             if mark_account_hidden(&account.id) {
-                media_debug_log(&format!("account {} hidden (visible={} active={:?} bounds={})", account.id, input.visible, input.active_id, valid_bounds.is_some()));
+                media_debug_log(&format!(
+                    "account {} hidden (visible={} active={:?} bounds={})",
+                    account.id,
+                    input.visible,
+                    input.active_id,
+                    valid_bounds.is_some()
+                ));
                 pause_webview_media(&wv);
             }
             let _ = wv.hide();
@@ -2007,10 +2032,7 @@ pub fn sync_whatsapp_views<R: Runtime>(
 }
 
 #[tauri::command]
-pub fn reload_whatsapp_account<R: Runtime>(
-    app: AppHandle<R>,
-    id: String,
-) -> Result<(), String> {
+pub fn reload_whatsapp_account<R: Runtime>(app: AppHandle<R>, id: String) -> Result<(), String> {
     let label = webview_label(&id);
     if let Some(wv) = app.get_webview(&label) {
         wv.reload()
@@ -2316,19 +2338,13 @@ mod tests {
         );
 
         // Other permission kinds are never auto-granted, even on the primary origin.
-        for kind in [
-            PermissionKind::Geolocation,
-            PermissionKind::Other,
-        ] {
+        for kind in [PermissionKind::Geolocation, PermissionKind::Other] {
             assert_ne!(
                 permission_response_for_url(Some(&primary), kind),
                 PermissionResponse::Allow
             );
         }
-        for kind in [
-            PermissionKind::Notifications,
-            PermissionKind::ClipboardRead,
-        ] {
+        for kind in [PermissionKind::Notifications, PermissionKind::ClipboardRead] {
             assert_eq!(
                 permission_response_for_url(Some(&primary), kind),
                 PermissionResponse::Allow
@@ -2448,7 +2464,13 @@ mod tests {
     #[test]
     fn init_script_overrides_navigator_identity() {
         let ua = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-        let script = build_init_script(false, "dark", ua, "Linux x86_64", &NotificationPatch::default());
+        let script = build_init_script(
+            false,
+            "dark",
+            ua,
+            "Linux x86_64",
+            &NotificationPatch::default(),
+        );
         assert!(script.contains("antaraPatchNavigator(\"userAgent\", antaraUA)"));
         assert!(script.contains("antaraPatchNavigator(\"platform\", antaraPlatform)"));
         assert!(script.contains("Chrome/131.0.0.0"));
@@ -2458,14 +2480,26 @@ mod tests {
     #[test]
     fn escapes_user_agent_in_init_script() {
         let ua = "Custom \"UA\" \\ test";
-        let script = build_init_script(false, "system", ua, "Linux x86_64", &NotificationPatch::default());
+        let script = build_init_script(
+            false,
+            "system",
+            ua,
+            "Linux x86_64",
+            &NotificationPatch::default(),
+        );
         assert!(script.contains(r#"var antaraUA = "Custom \"UA\" \\ test";"#));
     }
 
     #[test]
     fn init_script_restores_video_volume_overwritten_by_system() {
         let ua = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-        let script = build_init_script(false, "system", ua, "Linux x86_64", &NotificationPatch::default());
+        let script = build_init_script(
+            false,
+            "system",
+            ua,
+            "Linux x86_64",
+            &NotificationPatch::default(),
+        );
         assert!(script.contains("antaraRestoreVideoVolume"));
         assert!(script.contains("volumechange"));
         assert!(script.contains("HTMLMediaElement.prototype"));
@@ -2474,7 +2508,13 @@ mod tests {
     #[test]
     fn init_script_exposes_media_pause_helper() {
         let ua = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-        let script = build_init_script(false, "system", ua, "Linux x86_64", &NotificationPatch::default());
+        let script = build_init_script(
+            false,
+            "system",
+            ua,
+            "Linux x86_64",
+            &NotificationPatch::default(),
+        );
         assert!(script.contains("__antaraPauseMedia"));
         assert!(script.contains("video, audio"));
     }
@@ -2625,11 +2665,11 @@ mod tests {
     fn download_preferences_honor_mode_directory_and_memory() {
         let mut settings = HashMap::new();
         settings.insert("downloads.mode".into(), "\"ask\"".into());
-        settings.insert("downloads.directory".into(), "\"/tmp/antara-downloads\"".into());
         settings.insert(
-            "downloads.rememberSaveAsDirectory".into(),
-            "false".into(),
+            "downloads.directory".into(),
+            "\"/tmp/antara-downloads\"".into(),
         );
+        settings.insert("downloads.rememberSaveAsDirectory".into(), "false".into());
         let prefs = download_preferences(&settings);
         assert_eq!(prefs.mode, "ask");
         assert_eq!(prefs.directory, PathBuf::from("/tmp/antara-downloads"));
@@ -2659,7 +2699,10 @@ mod tests {
             || {
                 calls += 1;
                 if calls < 3 {
-                    Err(io::Error::new(io::ErrorKind::PermissionDenied, "still in use"))
+                    Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "still in use",
+                    ))
                 } else {
                     Ok(())
                 }
@@ -2685,20 +2728,16 @@ mod tests {
 
     #[test]
     fn removes_incomplete_downloads_and_ignores_missing_files() {
-        let dir = std::env::temp_dir().join(format!(
-            "antara-download-cleanup-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("antara-download-cleanup-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let partial = dir.join("partial.bin");
         std::fs::write(&partial, b"partial").unwrap();
         let missing = dir.join("missing.bin");
 
-        let removed = remove_incomplete_downloads(vec![
-            ("1".into(), partial.clone()),
-            ("2".into(), missing),
-        ]);
+        let removed =
+            remove_incomplete_downloads(vec![("1".into(), partial.clone()), ("2".into(), missing)]);
         assert_eq!(removed, 1);
         assert!(!partial.exists());
         let _ = std::fs::remove_dir_all(&dir);
@@ -2709,10 +2748,7 @@ mod tests {
     fn remove_profile_dir_retries_while_profile_is_still_locked() {
         use std::os::unix::fs::PermissionsExt;
 
-        let root = std::env::temp_dir().join(format!(
-            "antara-profile-race-{}",
-            std::process::id()
-        ));
+        let root = std::env::temp_dir().join(format!("antara-profile-race-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let data_dir = root.join("data");
         let dir = profile_dir(&data_dir, "7");

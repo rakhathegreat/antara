@@ -55,9 +55,7 @@ fn account_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Account> {
 fn validate_name(name: &str) -> Result<&str, DbError> {
     let trimmed = name.trim();
     if trimmed.is_empty() {
-        return Err(DbError::InvalidInput(
-            "Account name can't be empty".into(),
-        ));
+        return Err(DbError::InvalidInput("Account name can't be empty".into()));
     }
     if trimmed.chars().count() > 80 {
         return Err(DbError::InvalidInput(
@@ -258,8 +256,7 @@ pub fn update_account(
         return Err(DbError::NotFound(format!("Account {id} not found")));
     }
 
-    get_account(conn, id)?
-        .ok_or_else(|| DbError::NotFound(format!("Account {id} not found")))
+    get_account(conn, id)?.ok_or_else(|| DbError::NotFound(format!("Account {id} not found")))
 }
 
 pub fn delete_account(conn: &Connection, id: &str) -> Result<(), DbError> {
@@ -310,10 +307,7 @@ mod tests {
     fn fresh_database_has_expected_tables_and_version() {
         let conn = memory_db();
 
-        assert_eq!(
-            schema_version(&conn).unwrap(),
-            super::super::SCHEMA_VERSION
-        );
+        assert_eq!(schema_version(&conn).unwrap(), super::super::SCHEMA_VERSION);
 
         let mut stmt = conn
             .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
@@ -332,10 +326,7 @@ mod tests {
     fn init_schema_is_idempotent() {
         let conn = memory_db();
         init_schema(&conn).unwrap();
-        assert_eq!(
-            schema_version(&conn).unwrap(),
-            super::super::SCHEMA_VERSION
-        );
+        assert_eq!(schema_version(&conn).unwrap(), super::super::SCHEMA_VERSION);
     }
 
     #[test]
@@ -343,7 +334,8 @@ mod tests {
         let conn = memory_db();
 
         let first = create_account(&conn, "Pribadi", Some("sprout"), "preset", None).unwrap();
-        let second = create_account(&conn, "Kantor", Some("briefcase"), "preset", Some("UA/1")).unwrap();
+        let second =
+            create_account(&conn, "Kantor", Some("briefcase"), "preset", Some("UA/1")).unwrap();
         assert_eq!(first.id, "1");
         assert_eq!(second.id, "2");
         assert!(first.enabled);
@@ -394,17 +386,7 @@ mod tests {
     fn updates_missing_account_returns_not_found() {
         let conn = memory_db();
         assert!(matches!(
-            update_account(
-                &conn,
-                "99",
-                "Hantu",
-                None,
-                "preset",
-                true,
-                false,
-                None,
-                None
-            ),
+            update_account(&conn, "99", "Hantu", None, "preset", true, false, None, None),
             Err(DbError::NotFound(_))
         ));
     }

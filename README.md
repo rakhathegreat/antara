@@ -20,7 +20,7 @@ Fondasi dan fitur inti sudah berjalan:
 - Hardening keamanan: CSP ketat untuk shell, navigasi shell terkunci ke aset lokal, validasi URL webview, dan izin sensitif yang dibatasi ke origin utama WhatsApp
 - Reliabilitas & diagnosa: shutdown bersih (tutup webview, hentikan unduhan, flush SQLite), log lokal berotasi tanpa isi pesan, dialog pemulihan setelah crash, dan penghapusan profil akun yang aman saat webview masih aktif
 
-Tahap saat ini berada di transisi dari Fase 2 (fitur penuh) menuju Fase 3–4 PRD. Pekerjaan utama yang tersisa adalah packaging rilis, CI, serta pengujian manual di sesi grafis nyata (lihat `TASK.md`).
+Tahap saat ini berada di transisi dari Fase 2 (fitur penuh) menuju Fase 3–4 PRD. QA otomatis sudah tersedia: CI GitHub Actions menjalankan type-check, build frontend, smoke test shell Playwright, format/clippy/test Rust, serta build paket Linux dan Windows. Pekerjaan utama yang tersisa adalah packaging rilis, benchmark, serta pengujian manual di sesi grafis nyata (lihat `TASK.md`).
 
 ## Prasyarat
 
@@ -92,16 +92,24 @@ Batasan penting:
 - **Windows/macOS:** jalur kode sudah disiapkan, tetapi panggilan end-to-end belum diverifikasi pada perangkat fisik di lingkungan pengembangan saat ini. Panggilan tetap bergantung pada ketersediaan mikrofon/kamera, izin privasi OS, dan (untuk berbagi layar) dukungan display-capture platform.
 - **Semua platform:** izin kamera, mikrofon, notifikasi, clipboard, dan display-capture Antara selalu dibatasi ke origin `https://web.whatsapp.com`. Antara tidak membundel Chromium, sehingga kualitas panggilan mengikuti webview sistem.
 
+## QA & CI
+
+- **GitHub Actions** (`.github/workflows/ci.yml`): job frontend menjalankan `tsc --noEmit`, `vite build`, dan smoke test Playwright; job Rust menjalankan `cargo fmt --all -- --check`, `cargo clippy --tests -- -D warnings`, dan `cargo test`; matrix packaging membangun bundle Linux (`.deb`, `.rpm`, `.AppImage`) dan Windows (NSIS, MSI) lalu mengunggah artefaknya.
+- **Smoke test shell UI** (`tests/e2e/shell.spec.ts`, `playwright.config.ts`): Playwright menjalankan shell dalam mode preview browser (localStorage) dan menguji onboarding, validasi nama akun, overview, setelan tema/proxy, shortcut keyboard, kunci sesi, serta seed akun demo. Jalankan dengan `npm run test:e2e` (setelah `npx playwright install chromium` bila belum ada).
+- **Yang masih manual:** uji asap di X11/Wayland (GNOME, KDE Plasma, XFCE, Cinnamon, sway/Hyprland), benchmark RAM/ukuran paket terhadap ZapZap, serta verifikasi multi-akun, proxy, notifikasi, download, dan tray di sesi grafis nyata. Status rinci ada di `TASK.md`.
+
 ## Perintah
 
 ```bash
 npm install               # pasang dependensi frontend
 npm run dev               # jalankan Vite saja
 npm run build             # type-check + build frontend ke dist/
+npm run test:e2e          # smoke test shell UI dengan Playwright
 npm run tauri dev         # jalankan aplikasi Tauri (dev)
 npm run tauri build       # build paket untuk OS yang sedang dipakai
 cd src-tauri && cargo test
 cd src-tauri && cargo clippy --tests -- -D warnings
+cd src-tauri && cargo fmt --all -- --check
 ```
 
 ## Struktur
@@ -112,6 +120,9 @@ cd src-tauri && cargo clippy --tests -- -D warnings
 ├── TASK.md               # task list menuju rilis
 ├── CHANGELOG.md
 ├── index.html
+├── playwright.config.ts  # konfigurasi smoke test shell UI
+├── tests/e2e/            # smoke test Playwright
+├── .github/workflows/    # CI: lint, test, smoke test, build paket
 ├── src/                  # shell React (views, components, lib)
 ├── src-tauri/
 │   ├── src/lib.rs        # setup Tauri, state aplikasi, command IPC

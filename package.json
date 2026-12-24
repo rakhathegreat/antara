@@ -9,6 +9,7 @@
     "prebuild": "cn build --content \"src/**/*.{ts,tsx}\" -o src/lib/cn-tables.ts",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
+    "test:e2e": "playwright test",
     "tauri": "tauri"
   },
   "dependencies": {

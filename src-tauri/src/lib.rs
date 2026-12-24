@@ -277,7 +277,11 @@ fn get_settings(state: tauri::State<'_, AppState>) -> Result<HashMap<String, Str
 }
 
 #[tauri::command]
-fn set_setting(state: tauri::State<'_, AppState>, key: String, value: String) -> Result<(), String> {
+fn set_setting(
+    state: tauri::State<'_, AppState>,
+    key: String,
+    value: String,
+) -> Result<(), String> {
     with_db(&state, |conn| db::set_setting(conn, &key, &value))
 }
 
