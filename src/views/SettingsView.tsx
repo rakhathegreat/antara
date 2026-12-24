@@ -850,7 +850,7 @@ export function SettingsView({
         );
 
       case "about": {
-        const version = appInfo?.version ?? "0.2.0-beta.1";
+        const version = appInfo?.version ?? "0.2.1-beta.1";
 
         return (
           <>

@@ -659,7 +659,7 @@ export default function App() {
           accounts={accounts}
           activeId={activeId}
           view={view}
-          version={appInfo?.version ?? "0.2.0-beta.1"}
+          version={appInfo?.version ?? "0.2.1-beta.1"}
           onSelectAccount={handleSelectAccount}
           onNavigate={(target) => setView(target)}
           onAddAccount={() => setDialog({ type: "add" })}
