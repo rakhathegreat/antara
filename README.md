@@ -1,42 +1,87 @@
-# Antara
+<div align="center">
+  <img src="./src/assets/logo-icon.svg" alt="Antara" width="72" height="72" />
+  <h1>Antara</h1>
+  <p>
+    Klien desktop WhatsApp Web yang ringan untuk <strong>Linux, Windows, dan macOS</strong>.<br />
+    Dibangun dari nol dengan <strong>Tauri 2 + React 19</strong> sebagai alternatif lebih hemat memori dari ZapZap.
+  </p>
 
-Aplikasi desktop WhatsApp Web yang ringan untuk Linux, Windows, dan macOS, dibangun ulang dari nol dengan **Tauri 2 + React 19** sebagai alternatif lebih ringan dari ZapZap.
+  <p>
+    <a href="https://github.com/rakhathegreat/ditto/actions/workflows/ci.yml">
+      <img src="https://github.com/rakhathegreat/ditto/actions/workflows/ci.yml/badge.svg" alt="CI & Release" />
+    </a>
+    <img src="https://img.shields.io/badge/version-0.2.1--beta.1-facc15?labelColor=18181b" alt="Version 0.2.1-beta.1" />
+    <img src="https://img.shields.io/badge/tauri-2-24c8db?labelColor=18181b" alt="Tauri 2" />
+    <a href="./LICENSE">
+      <img src="https://img.shields.io/badge/license-GPL--3.0--or--later-18181b?labelColor=27272a" alt="License GPL-3.0-or-later" />
+    </a>
+  </p>
 
-## Status
+  <p>
+    <a href="#fitur">Fitur</a> ·
+    <a href="#dukungan-platform">Dukungan Platform</a> ·
+    <a href="#pengembangan">Pengembangan</a> ·
+    <a href="#keamanan--reliabilitas">Keamanan</a> ·
+    <a href="#paket--rilis">Rilis</a> ·
+    <a href="./CHANGELOG.md">Changelog</a>
+  </p>
+</div>
 
-**Alpha / closed beta** — belum layak rilis publik stabil.
+---
 
-Fondasi dan fitur inti sudah berjalan:
+> [!NOTE]
+> **Status: Closed Beta (`0.2.1-beta.1`)** — Fondasi inti, multi-akun, isolasi profil, proteksi keamanan, dan build CI Linux/Windows sudah berjalan. Uji asap manual lintas Desktop Environment Linux, verifikasi perangkat Windows/macOS, dan benchmark memori penuh masih berlangsung sebelum rilis stabil.
 
-- Tauri 2 + React 19 + TypeScript + Vite, dengan SQLite (`accounts.db`) untuk akun dan setelan
-- Multi-akun dengan child webview dan profil terisolasi per akun
-- Sidebar akun, onboarding, CRUD akun, tray, close-to-tray, dan unread badge
-- Single-instance: peluncuran kedua memfokuskan window yang sudah berjalan tanpa membuka `accounts.db` atau profil webview kedua
-- Notifikasi native, DND per akun, penyamaran nama, serta nada notifikasi per akun
-- Unduhan, proxy per akun, zoom, tema WhatsApp, custom CSS/JS, shortcut, dan kunci sesi
-- Identitas browser serta jalur OS-specific (tautan eksternal, direktori unduhan, izin media) yang mengikuti Linux, Windows, atau macOS
-- Hardening keamanan: CSP ketat untuk shell, navigasi shell terkunci ke aset lokal, validasi URL webview, dan izin sensitif yang dibatasi ke origin utama WhatsApp
-- Reliabilitas & diagnosa: shutdown bersih (tutup webview, hentikan unduhan, flush SQLite), log lokal berotasi tanpa isi pesan, dialog pemulihan setelah crash, dan penghapusan profil akun yang aman saat webview masih aktif
+---
 
-Tahap saat ini berada di transisi dari fase fitur penuh menuju rilis stabil. Paket Linux (`.deb`, `.rpm`, `.AppImage`) dan Windows (NSIS, MSI) sudah dibangun oleh CI, dengan artefak rilis yang disertai checksum SHA-256 dan signature GPG opsional. QA otomatis sudah tersedia: CI GitHub Actions menjalankan type-check, build frontend, smoke test shell Playwright, format/clippy/test Rust, serta build paket. Pekerjaan utama yang tersisa adalah benchmark serta pengujian manual di sesi grafis nyata.
+## Fitur
 
-## Prasyarat
+| Area | Kemampuan Utama |
+|---|---|
+| **Multi-Akun & Memori** | Child webview terisolasi per akun (`accounts.db` + direktori profil terpisah), badge unread per akun, *Keep inactive accounts loaded* untuk melepas RAM (~0,6–1 GB/akun saat nonaktif), hapus cache per profil, dan reset data lokal per akun. |
+| **Integrasi Desktop** | System tray, *close-to-tray*, pintasan cepat (`Ctrl+Shift+H`), mode *single-instance* (membuka jendela yang sudah aktif tanpa konflik DB), serta identitas browser & jalur OS-native. |
+| **Notifikasi & Fokus** | Notifikasi native OS, Do Not Disturb (DND) per akun, penyamaran nama pengirim, dan nada notifikasi terpisah per akun (`public/sounds/*.ogg`). |
+| **Tampilan & Kustomisasi** | Tema terang/gelap mengikuti shell atau sistem, penyesuaian zoom, serta injeksi **Custom CSS / JavaScript** per profil. |
+| **Privasi & Unduhan** | Proxy per akun, proteksi WebRTC (*WebRTC shield*), kunci sesi, mode unduhan otomatis maupun *Ask every time*, serta ingat folder simpan terakhir. |
 
-- Rust (stable) + Cargo
-- Node.js 20+ dan npm
+---
 
-### Linux
+## Dukungan Platform
 
-- WebKitGTK 4.1, libsoup 3, GTK 3, ayatana-appindicator (paket `-dev` untuk build)
+Antara memanfaatkan webview bawaan sistem operasi alih-alih membundel Chromium, sehingga ukuran distribusi jauh lebih kecil dan dukungan WebRTC mengikuti engine OS.
 
-Contoh di Debian/Ubuntu:
+| Platform | Engine | Paket CI | Panggilan Suara & Video |
+|---|---|---|---|
+| **Linux** | WebKitGTK 4.1 | `.deb`, `.rpm`, `.AppImage` | **Belum didukung** — WebKitGTK distro umumnya dikompilasi tanpa WebRTC (`RTCPeerConnection` tidak tersedia). |
+| **Windows** | WebView2 (Chromium) | NSIS (`.exe`), MSI* | **Siap di engine** — WebRTC, autoplay nada, dan izin media sudah dikonfigurasi; menunggu verifikasi perangkat fisik. |
+| **macOS** | WKWebView | Build lokal (`tauri build`) | **Siap di engine** — User-Agent & izin media host telah disesuaikan; bergantung versi macOS/WKWebView. |
+
+<sub>*Installer `.exe` (NSIS) dibuat di setiap build Windows; paket `.msi` (WiX) dibangun pada versi stabil/numerik penuh karena aturan WiX menolak akhiran pre-release non-numerik seperti `-beta.1`.</sub>
+
+<details>
+<summary>Catatan teknis dukungan panggilan Linux &amp; batasan WebKitGTK</summary>
+
+Antara sudah mengaktifkan `enable-media-stream`, `enable-webrtc`, `media_playback_requires_user_gesture(false)`, serta izin kamera/mikrofon/display-capture untuk origin `https://web.whatsapp.com`. Namun, setelan runtime tidak dapat menambahkan API WebRTC apabila binary WebKitGTK dari repositori distro (Ubuntu/Debian/Fedora, termasuk 2.52.x) dikompilasi tanpa dukungan WebRTC. Untuk sementara gunakan ponsel atau klien resmi apabila membutuhkan panggilan di Linux.
+
+</details>
+
+---
+
+## Pengembangan
+
+### Prasyarat
+
+Semua platform membutuhkan **Rust (stable + Cargo)** dan **Node.js 22+** (`npm`).
+
+<details>
+<summary>Dependensi khusus Linux (Debian / Ubuntu)</summary>
 
 ```bash
 sudo apt install libwebkit2gtk-4.1-dev libsoup-3.0-dev libgtk-3-dev \
   libayatana-appindicator3-dev librsvg2-dev patchelf build-essential
 ```
 
-Plugin GStreamer berikut disarankan untuk capture media (misalnya voice note) dan berbagi layar bila WebKitGTK sistem mendukungnya:
+Opsional (disarankan untuk capture voice note & berbagi layar apabila didukung WebKitGTK sistem):
 
 ```bash
 sudo apt install gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
@@ -44,119 +89,83 @@ sudo apt install gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
   gstreamer1.0-pipewire xdg-desktop-portal
 ```
 
-### Windows
+</details>
 
-- WebView2 Runtime (sudah tersedia di Windows 10/11; installer Antara menyertakan bootstrapper)
-- Visual Studio Build Tools dengan toolchain MSVC dan Windows SDK
-- Izin mikrofon/kamera untuk aplikasi desktop di **Windows Settings → Privacy & security**
+<details>
+<summary>Dependensi khusus Windows &amp; macOS</summary>
 
-### macOS
+- **Windows:** WebView2 Runtime (bawaan Windows 10/11; installer NSIS menyertakan bootstrapper), Visual Studio Build Tools (MSVC + Windows SDK), serta izin kamera/mikrofon pada **Windows Settings → Privacy & security**.
+- **macOS:** Xcode Command Line Tools dan WKWebView bawaan sistem.
 
-- Xcode Command Line Tools
-- WKWebView dari sistem (WebRTC tersedia pada macOS versi terbaru)
+</details>
 
-## Keamanan
-
-- **CSP ketat pada shell webview** (`tauri.conf.json`): skrip hanya boleh berasal dari aset aplikasi (`script-src 'self'`, tanpa `'unsafe-inline'`/`'unsafe-eval'` di build produksi), `object-src`/`frame-src` diblokir, dan koneksi keluar dibatasi ke IPC Tauri. Mode pengembangan memakai `devCsp` terpisah yang mengizinkan Vite HMR.
-- **Navigasi shell terkunci** ke origin lokal aplikasi (`tauri://localhost` atau `tauri.localhost`; `http://localhost:1420` hanya saat dev). Permintaan jendela baru dari shell ditolak.
-- **Navigasi webview WhatsApp** hanya mengizinkan HTTPS ke host WhatsApp pada port default (ditambah `about:blank` sebagai dokumen awal). Navigasi top-level `data:`/`blob:` ditolak; tautan eksternal hanya dibuka di browser sistem bila berskema HTTPS.
-- **Izin sensitif** (kamera, mikrofon, display-capture, notifikasi, clipboard) hanya diberikan otomatis ke origin utama `https://web.whatsapp.com`; origin lain, subdomain, port non-standar, dan `data:`/`blob:` ditolak.
-- **Isolasi akun**: setiap akun memakai direktori profil webview sendiri, dan capability Tauri untuk webview remote tidak memberi akses filesystem/shell/process.
-
-Validasi URL, kebijakan izin, navigasi shell, dan konfigurasi CSP dicakup oleh test di `src-tauri/src/whatsapp.rs` dan `src-tauri/src/lib.rs` (`cargo test`).
-
-## Reliabilitas & diagnosa
-
-- **Shutdown bersih:** tray Quit, penutupan jendela biasa (saat close-to-tray nonaktif), dan permintaan keluar dari OS memakai satu rutinitas idempoten: menolak unduhan baru, menutup child webview WhatsApp, menghapus berkas unduhan parsial, lalu melakukan checkpoint WAL SQLite (`PRAGMA wal_checkpoint(TRUNCATE)`) sebelum proses keluar. Menu tray tidak lagi memanggil `exit(0)` secara langsung.
-- **Log lokal berotasi (DGN-01):** log ditulis ke `logs/antara.log` di direktori data aplikasi (Linux: `~/.local/share/com.antara.app/logs/antara.log`) dan dirotasi pada 1 MiB dengan tiga arsip (`antara.log.1`–`antara.log.3`). Level log dapat diatur lewat `ANTARA_LOG` atau `RUST_LOG` (default `info`). Query string dan fragment URL di-redact, dan isi pesan maupun notifikasi tidak pernah dicatat.
-- **Pemulihan crash (DGN-02):** panic hook Rust menulis detail lokasi panic ke log dan penanda `logs/last-crash.json`. Saat startup berikutnya Antara menampilkan dialog pemulihan yang ramah, mencatat kejadian ke log, lalu menghapus penanda tersebut.
-- **Hapus akun aman:** `delete_account` menunggu penutupan webview selesai diproses di main thread sebelum menghapus profil di thread terpisah, dengan retry untuk mengatasi berkas profil yang sempat terkunci atau dibuat ulang oleh proses webview yang sedang berhenti. Skenario race ini diuji di `src-tauri/src/whatsapp.rs`.
-
-Rotasi log, penanda crash, redaksi URL, checkpoint WAL SQLite, dan retry penghapusan profil dicakup oleh test di `src-tauri/src/diagnostics.rs`, `src-tauri/src/db.rs`, dan `src-tauri/src/whatsapp.rs`.
-
-## Panggilan suara & video
-
-Antara memakai webview bawaan OS. Dukungan panggilan mengikuti engine tersebut dan belum sama di semua platform:
-
-| Platform | Engine | Status panggilan | Catatan |
-|---|---|---|---|
-| Linux | WebKitGTK | **Tidak didukung** | WebKitGTK distro (Ubuntu/Debian/Fedora, termasuk 2.52.x) umumnya dikompilasi tanpa WebRTC, sehingga `RTCPeerConnection` undefined. WhatsApp Web menampilkan *“Your browser doesn't support calling. Please update your browser or try another browser.”* |
-| Windows | WebView2 (Chromium) | **Siap di engine, perlu verifikasi perangkat** | WebRTC, `getUserMedia`, dan codec panggilan tersedia. Antara menyesuaikan User-Agent/platform Windows, izin kamera/mikrofon, dan autoplay. |
-| macOS | WKWebView | **Siap di engine, perlu verifikasi perangkat** | Identitas browser memakai Safari/macOS dan izin media ditangani host. Dukungan WebRTC bergantung pada versi macOS/WKWebView. |
-
-Batasan penting:
-
-- **Linux:** Antara sudah mengaktifkan `enable-media-stream`, `enable-webrtc`, dan `media_playback_requires_user_gesture(false)` serta izin kamera/mikrofon/display-capture, tetapi setelan runtime tidak dapat menghadirkan API WebRTC yang tidak dikompilasi ke dalam engine. Ini batasan platform, bukan masalah izin atau konfigurasi aplikasi. Panggilan membutuhkan penggantian engine webview (misalnya Chromium/CEF) atau WebKitGTK hasil build khusus. Untuk sementara gunakan aplikasi WhatsApp resmi atau ponsel untuk panggilan di Linux.
-- **Windows/macOS:** jalur kode sudah disiapkan, tetapi panggilan end-to-end belum diverifikasi pada perangkat fisik di lingkungan pengembangan saat ini. Panggilan tetap bergantung pada ketersediaan mikrofon/kamera, izin privasi OS, dan (untuk berbagi layar) dukungan display-capture platform.
-- **Semua platform:** izin kamera, mikrofon, notifikasi, clipboard, dan display-capture Antara selalu dibatasi ke origin `https://web.whatsapp.com`. Antara tidak membundel Chromium, sehingga kualitas panggilan mengikuti webview sistem.
-
-## QA & CI
-
-- **GitHub Actions** (`.github/workflows/ci.yml`): job frontend menjalankan `tsc --noEmit`, `vite build`, dan smoke test Playwright; job Rust menjalankan `cargo fmt --all -- --check`, `cargo clippy --tests -- -D warnings`, dan `cargo test`; matrix packaging membangun bundle Linux (`.deb`, `.rpm`, `.AppImage`) dan Windows (NSIS, MSI) lalu mengunggah artefaknya.
-- **Artefak rilis:** job `release-assets` mengumpulkan semua paket, membuat `SHA256SUMS`, dan menandatanganinya secara detached dengan GPG (`SHA256SUMS.asc`) bila secret `GPG_PRIVATE_KEY` (opsional `GPG_PASSPHRASE`) diatur. Push tag semver `v*` memublikasikan GitHub Release beserta seluruh artefak tersebut.
-- **Smoke test shell UI** (`tests/e2e/shell.spec.ts`, `playwright.config.ts`): Playwright menjalankan shell dalam mode preview browser (localStorage) dan menguji onboarding, validasi nama akun, overview, setelan tema/proxy, shortcut keyboard, kunci sesi, serta seed akun demo. Jalankan dengan `npm run test:e2e` (setelah `npx playwright install chromium` bila belum ada).
-- **Yang masih manual:** uji asap di X11/Wayland (GNOME, KDE Plasma, XFCE, Cinnamon, sway/Hyprland), benchmark RAM/ukuran paket terhadap ZapZap, serta verifikasi multi-akun, proxy, notifikasi, download, dan tray di sesi grafis nyata.
-
-## Paket & rilis
-
-Paket Linux dibuat dengan `tauri-bundler` dan mendeklarasikan dependensi runtime WebKitGTK/GTK di metadata paket:
-
-- `.deb`: `libwebkit2gtk-4.1-0`, `libgtk-3-0`, `libayatana-appindicator3-1`
-- `.rpm`: dibangun dengan metadata dependensi Tauri untuk Fedora/openSUSE
-- `.AppImage`: biner portabel dengan ikon dan desktop entry
-- Windows: installer NSIS (`.exe`) dan MSI (`.msi`)
+### Perintah Umum
 
 ```bash
-npm run tauri build -- --bundles deb,rpm,appimage   # build paket Linux
+npm install
+npm run dev
+```
+
+| Perintah | Fungsi |
+|---|---|
+| `npm run dev` | Jalankan server pengembangan Vite (mode pratinjau browser via `localStorage`). |
+| `npm run build` | Generate `cn-tables.ts`, type-check (`tsc --noEmit`), dan build frontend ke `dist/`. |
+| `npm run test:e2e` | Jalankan smoke test shell UI dengan Playwright (`tests/e2e/shell.spec.ts`). |
+| `npm run tauri dev` | Jalankan aplikasi desktop Antara lengkap dalam mode dev. |
+| `npm run tauri build` | Build aplikasi dan paket installer untuk OS yang aktif. |
+| `cd src-tauri && cargo test` | Jalankan seluruh unit test Rust (DB, keamanan URL/CSP, diagnostik, webview). |
+| `cd src-tauri && cargo clippy --tests -- -D warnings` | Pemeriksaan lint Rust ketat tanpa warning. |
+| `cd src-tauri && cargo fmt --all -- --check` | Cek format kode Rust (`rustfmt`). |
+
+---
+
+## Keamanan & Reliabilitas
+
+- **CSP & Navigasi Shell Terkunci:** `tauri.conf.json` menerapkan `script-src 'self'`, memblokir `object-src`/`frame-src`, mengunci shell ke origin lokal aplikasi (`tauri://localhost` / `tauri.localhost`), dan menolak pembukaan jendela baru dari shell.
+- **Batasan Origin WhatsApp Web:** Webview akun hanya mengizinkan HTTPS ke host WhatsApp pada port default. Izin sensitif (kamera, mikrofon, notifikasi, clipboard, display-capture) dibatasi khusus ke origin `https://web.whatsapp.com`; tautan eksternal dibuka melalui browser sistem hanya bila berskema HTTPS.
+- **Shutdown & Hapus Akun Aman:** Keluar aplikasi lewat tray maupun jendela menggunakan satu alur idempoten — menolak unduhan baru, menutup child webview, membersihkan file parsial, dan menjalankan `PRAGMA wal_checkpoint(TRUNCATE)`. Penghapusan akun menunggu proses webview benar-benar berhenti sebelum membersihkan direktori profil dengan mekanisme retry.
+- **Log Berotasi & Crash Recovery:** Log disimpan ke `logs/antara.log` (maks. 1 MiB, 3 arsip) dengan URL ter-redact tanpa mencatat isi pesan maupun notifikasi (`ANTARA_LOG` / `RUST_LOG`). Panic hook menulis `logs/last-crash.json` agar startup berikutnya menampilkan dialog pemulihan.
+
+---
+
+## Paket & Rilis
+
+Workflow [.github/workflows/ci.yml](./.github/workflows/ci.yml) menjalankan seluruh pengecekan (TypeScript, Vite, Playwright E2E, `rustfmt`, `clippy`, `cargo test`), membangun paket Linux (`.deb`, `.rpm`, `.AppImage`) serta Windows (`.exe` NSIS / `.msi`), menghasilkan `SHA256SUMS` (+ tanda tangan GPG `.asc` opsional bila secret `GPG_PRIVATE_KEY` tersedia), dan otomatis mengunggah aset ke **GitHub Release** saat tag `v*` di-push atau dipicu manual via `workflow_dispatch`.
+
+Untuk build & verifikasi checksum secara lokal:
+
+```bash
+npm run tauri build -- --bundles deb,rpm,appimage
 node scripts/checksums.mjs src-tauri/target/release/bundle
 cd src-tauri/target/release/bundle && sha256sum -c SHA256SUMS
 ```
 
-Verifikasi metadata `.deb` (termasuk dependensi) dengan `dpkg -I src-tauri/target/release/bundle/deb/*.deb`. Lisensi GPL-3.0-or-later tersedia di `LICENSE` dan disertakan ke dalam bundle.
+---
 
-Rilis mengikuti semver: perbarui versi di `package.json`, `src-tauri/Cargo.toml`, dan `src-tauri/tauri.conf.json`, catat perubahan di `CHANGELOG.md`, lalu buat tag `vX.Y.Z`. CI akan membangun artefak, membuat/menandatangani checksum, dan memublikasikan GitHub Release.
-
-## Perintah
-
-```bash
-npm install               # pasang dependensi frontend
-npm run dev               # jalankan Vite saja
-npm run build             # type-check + build frontend ke dist/
-npm run test:e2e          # smoke test shell UI dengan Playwright
-npm run tauri dev         # jalankan aplikasi Tauri (dev)
-npm run tauri build       # build paket untuk OS yang sedang dipakai
-cd src-tauri && cargo test
-cd src-tauri && cargo clippy --tests -- -D warnings
-cd src-tauri && cargo fmt --all -- --check
-```
-
-## Struktur
+## Struktur Proyek
 
 ```text
 .
-├── CHANGELOG.md
-├── LICENSE               # GPL-3.0-or-later
-├── index.html
-├── public/               # favicon dan nada notifikasi bawaan
-├── scripts/              # generator checksum/signature dan suara
-│   ├── checksums.mjs     # SHA256SUMS untuk artefak rilis
-│   └── sign-checksums.sh # signature GPG opsional
-├── playwright.config.ts  # konfigurasi smoke test shell UI
-├── tests/e2e/            # smoke test Playwright
-├── .github/workflows/    # CI: lint, test, smoke test, build paket
-├── src/                  # shell React (views, components, assets, lib)
+├── .github/workflows/ci.yml   # CI frontend, Rust, packaging Linux/Windows, & rilis otomatis
+├── src/
+│   ├── assets/                # Aset ikon brand
+│   ├── components/            # Komponen UI & dialog React
+│   ├── lib/                   # IPC client, presets, audio, & utilitas
+│   └── views/                 # Halaman utama (Onboarding, Overview, Workspace, Settings)
 ├── src-tauri/
-│   ├── src/lib.rs        # setup Tauri, state aplikasi, command IPC
-│   ├── src/whatsapp.rs   # webview WhatsApp, init script, izin, download, notifikasi
-│   ├── src/db.rs         # koneksi & skema SQLite
-│   ├── src/diagnostics.rs # log berotasi, panic hook, penanda crash
-│   ├── capabilities/     # izin Tauri (scoped ke window "main")
-│   ├── icons/            # ikon PNG, ICO, ICNS
-│   └── tauri.conf.json
-├── package.json
-└── vite.config.ts
+│   ├── capabilities/          # Capability Tauri untuk shell & webview
+│   ├── icons/                 # Ikon aplikasi desktop (PNG, ICO, ICNS)
+│   └── src/                   # Core Rust (lib.rs, whatsapp.rs, db.rs, diagnostics.rs, storage.rs)
+├── public/                    # Favicon & nada notifikasi bawaan (.ogg)
+├── scripts/                   # Script SHA256SUMS, GPG signing, & generator audio
+├── tests/e2e/                 # Smoke test Playwright untuk UI shell
+├── CHANGELOG.md
+└── LICENSE                    # GPL-3.0-or-later
 ```
+
+---
 
 ## Lisensi
 
-GPL-3.0-or-later. Antara bukan aplikasi resmi WhatsApp; WhatsApp adalah merek dagang Meta.
+Dirilis di bawah lisensi [GPL-3.0-or-later](./LICENSE).  
+Antara adalah proyek independen dan bukan aplikasi resmi WhatsApp; WhatsApp adalah merek dagang Meta Platforms, Inc.
