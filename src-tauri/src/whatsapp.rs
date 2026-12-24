@@ -1565,6 +1565,7 @@ fn ensure_account_webview<R: Runtime>(
     Ok(webview)
 }
 
+#[cfg(target_os = "linux")]
 fn notification_policy_for_account<R: Runtime>(
     app: &AppHandle<R>,
     account_id: &str,
@@ -1680,6 +1681,7 @@ fn show_desktop_notification(title: &str, body: &str) {
 /// desktop notification through the host notification service and emits the
 /// per-account tone event. Returns true when the notification was handled
 /// (shown or deliberately suppressed).
+#[cfg(target_os = "linux")]
 fn handle_host_notification<R: Runtime>(
     app: &AppHandle<R>,
     account_id: &str,
