@@ -51,6 +51,5 @@ Status saat ini: **alpha / closed beta** — belum layak rilis publik stabil.
 - [ ] Uji multi-akun terisolasi, proxy, notifikasi, download, dan tray di sesi grafis nyata. — belum dijalankan; butuh sesi grafis nyata dan login WhatsApp Web.
 
 ## P2 — Fitur PRD yang belum lengkap
-- [ ] Autostart saat login (STR-01).
 - [ ] i18n / pilihan bahasa antarmuka.
 - [ ] Kunci sesi persisten setelah restart.
