@@ -160,6 +160,7 @@ pub struct DownloadEventPayload {
     pub success: Option<bool>,
 }
 
+#[cfg(target_os = "linux")]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NotificationSoundPayload {
@@ -1600,6 +1601,7 @@ fn grant_whatsapp_notification_permissions(context: &webkit2gtk::WebContext) {
     context.initialize_notification_permissions(&[&origin], &[]);
 }
 
+#[cfg(any(target_os = "linux", test))]
 #[derive(Debug, Deserialize)]
 struct HostNotificationPayload {
     #[serde(rename = "type")]
@@ -1610,6 +1612,7 @@ struct HostNotificationPayload {
     body: String,
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn parse_host_notification(raw: &str) -> Option<(String, String)> {
     let payload: HostNotificationPayload = serde_json::from_str(raw).ok()?;
     if payload.kind != "notification" {

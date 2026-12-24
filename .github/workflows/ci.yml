@@ -143,11 +143,31 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Resolve bundles for target version
+        id: resolve_bundles
+        shell: bash
+        run: |
+          bundles="$(node -e '
+            const fs = require("node:fs");
+            const { version } = JSON.parse(fs.readFileSync("src-tauri/tauri.conf.json", "utf8"));
+            let bundles = process.argv[1];
+            if (process.argv[2] === "windows-latest") {
+              const m = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9]+))?$/.exec(version);
+              const validMsi = Boolean(m) && (!m[4] || Number(m[4]) <= 65535);
+              if (!validMsi) {
+                console.error(`Version "${version}" is not supported by MSI (numeric-only pre-release <= 65535); building NSIS only.`);
+                bundles = "nsis";
+              }
+            }
+            process.stdout.write(bundles);
+          ' "${{ matrix.bundles }}" "${{ matrix.platform }}")"
+          echo "bundles=$bundles" >> "$GITHUB_OUTPUT"
+
       - name: Build bundles
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
           NO_STRIP: "true"
-        run: npm run tauri build -- --bundles ${{ matrix.bundles }}
+        run: npm run tauri build -- --bundles ${{ steps.resolve_bundles.outputs.bundles }}
 
       - name: Upload bundles
         uses: actions/upload-artifact@v4
