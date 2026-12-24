@@ -285,6 +285,27 @@ pub fn forget_account_runtime(account_id: &str) {
     }
 }
 
+/// Destroy a webview and wait until the runtime has actually removed it on the
+/// main thread before returning. Used when an account is evicted while it stays
+/// enabled, so the following sync can rebuild it from scratch without racing a
+/// half-closed webview (same barrier as `close_webview_and_wait` in lib.rs).
+pub(crate) fn close_webview_blocking<R: Runtime>(app: &AppHandle<R>, wv: &Webview<R>) {
+    let label = wv.label().to_string();
+    let _ = wv.hide();
+    if let Err(err) = wv.close() {
+        log::warn!("failed to close webview {label}: {err}");
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    if app
+        .run_on_main_thread(move || {
+            let _ = tx.send(());
+        })
+        .is_ok()
+    {
+        let _ = rx.recv_timeout(Duration::from_secs(2));
+    }
+}
+
 /// Media diagnostics are opt-in: they add a per-second JS timer, a lot of
 /// document-title churn (one UI-process round trip each time) and GStreamer
 /// DEBUG logging that is heavy enough to make video playback stutter. Only
@@ -387,6 +408,33 @@ pub fn remove_profile_dir(data_dir: &Path, account_id: &str) {
             PROFILE_REMOVE_ATTEMPTS
         );
     }
+}
+
+/// Reset an account's local data. Closes (and evicts) the running webview so its
+/// WebKit files are released, then deletes the profile directory. The account
+/// stays in the database; the next sync rebuilds a fresh profile, so the user
+/// must link the phone again. Returns bytes reclaimed.
+pub fn reset_profile_data<R: Runtime>(
+    app: &AppHandle<R>,
+    data_dir: &Path,
+    account_id: &str,
+) -> u64 {
+    if let Some(wv) = app.get_webview(&webview_label(account_id)) {
+        close_webview_blocking(app, &wv);
+    }
+    forget_account_runtime(account_id);
+    let dir = profile_dir(data_dir, account_id);
+    let freed = crate::storage::dir_size(&dir);
+    if let Err(err) =
+        remove_dir_with_retry(&dir, PROFILE_REMOVE_ATTEMPTS, PROFILE_REMOVE_RETRY_DELAY)
+    {
+        log::warn!(
+            "failed to reset profile dir {} after {} attempts: {err}",
+            dir.display(),
+            PROFILE_REMOVE_ATTEMPTS
+        );
+    }
+    freed
 }
 
 /// Top-level navigation may only stay on WhatsApp HTTPS hosts (default port)
@@ -1180,6 +1228,12 @@ fn build_runtime_patch_js(input: &RuntimePatchInput<'_>) -> String {
         },
         media_diag_js = if input.media_diag { MEDIA_DIAG_JS } else { "" },
     )
+}
+
+/// An account webview is torn down when the user has opted out of keeping
+/// inactive accounts loaded and this account is not the one on screen.
+fn should_evict_account(keep_loaded: bool, should_show: bool) -> bool {
+    !keep_loaded && !should_show
 }
 
 fn ensure_account_webview<R: Runtime>(
@@ -1987,16 +2041,34 @@ pub fn sync_whatsapp_views<R: Runtime>(
         .as_ref()
         .filter(|b| b.width > 40.0 && b.height > 40.0);
 
+    // Keep inactive accounts fully loaded (instant switch, background
+    // notifications) unless the user opts into memory savings. WebKitGTK has no
+    // per-view memory cap, so the only way to hand RAM back is to destroy the
+    // web process. When "keep accounts loaded" is off we evict every non-active
+    // account after a short grace period; it is rebuilt from its persistent
+    // profile on the next switch.
+    let keep_loaded = parse_setting_bool(&settings, "performance.keepAccountsLoaded", true);
+
     for account in accounts.iter().filter(|a| a.enabled) {
+        let should_show = input.visible
+            && input.active_id.as_deref() == Some(account.id.as_str())
+            && valid_bounds.is_some();
+
+        if should_evict_account(keep_loaded, should_show) {
+            if let Some(wv) = app.get_webview(&webview_label(&account.id)) {
+                if mark_account_hidden(&account.id) {
+                    media_debug_log(&format!("account {} evicted to free memory", account.id));
+                }
+                close_webview_blocking(&app, &wv);
+            }
+            continue;
+        }
+
         let wv = ensure_account_webview(&app, &main_window, account, &settings, &state.data_dir)?;
         // View sync runs on every resize/dialog change: only adjust zoom here.
         // Scripts are applied at creation, after each page load, and by
         // apply_whatsapp_customization when runtime settings or DND change.
         apply_zoom_to_webview(&wv, &settings);
-
-        let should_show = input.visible
-            && input.active_id.as_deref() == Some(account.id.as_str())
-            && valid_bounds.is_some();
 
         if should_show {
             let was_hidden = is_account_hidden(&account.id);
@@ -2248,6 +2320,16 @@ mod tests {
             spellcheck,
             webrtc_shield_active,
         }
+    }
+
+    #[test]
+    fn only_inactive_accounts_are_evicted_when_keep_loaded_is_off() {
+        // Default: keep everything loaded for instant switch + notifications.
+        assert!(!should_evict_account(true, false));
+        assert!(!should_evict_account(true, true));
+        // Memory-saving: tear down only the account that is not on screen.
+        assert!(should_evict_account(false, false));
+        assert!(!should_evict_account(false, true));
     }
 
     #[test]

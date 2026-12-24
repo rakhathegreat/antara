@@ -131,6 +131,13 @@ test("browser preview seeds demo accounts and enforces account delete confirmati
   await expect(deleteDialog).toBeHidden();
   await expect(page.getByRole("heading", { name: "Personal", exact: true })).toBeVisible();
 
+  await page.getByRole("button", { name: "Reset local data for Personal" }).click();
+  const resetDialog = page.getByRole("dialog", { name: "Reset Personal local data?" });
+  await expect(resetDialog).toBeVisible();
+  await resetDialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(resetDialog).toBeHidden();
+  await expect(page.getByRole("heading", { name: "Personal", exact: true })).toBeVisible();
+
   await page.getByRole("button", { name: "Open Personal" }).click();
   await expect(
     page.getByRole("region", { name: "WhatsApp Web — Personal" }),

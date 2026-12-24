@@ -7,11 +7,13 @@ import {
   deleteAccount,
   fetchAccounts,
   fetchAppInfo,
+  fetchProfileUsage,
   fetchSettings,
   hideToTray,
   listenWhatsappEvents,
   openWhatsappChat,
   reloadWhatsappAccount,
+  resetAccountProfile,
   saveSetting,
   syncWhatsappViews,
   updateAccount,
@@ -22,6 +24,7 @@ import { playNotificationSound, primeNotificationSounds } from "./lib/sounds";
 import { cn } from "./lib/utils";
 import { AccountDialog } from "./components/AccountDialog";
 import { ConfirmDialog } from "./components/ConfirmDialog";
+import { ResetProfileDialog } from "./components/ResetProfileDialog";
 import { SendToNumberDialog } from "./components/SendToNumberDialog";
 import { Sidebar } from "./components/Sidebar";
 import { TitleBar } from "./components/TitleBar";
@@ -35,6 +38,7 @@ type DialogState =
   | { type: "add" }
   | { type: "edit"; account: Account }
   | { type: "delete"; account: Account }
+  | { type: "reset"; account: Account }
   | { type: "sendToNumber"; account: Account }
   | null;
 
@@ -154,6 +158,7 @@ export default function App() {
   const [activeId, setActiveId] = useState<string | null>(null);
   const [lockedIds, setLockedIds] = useState<Record<string, boolean>>({});
   const [loadStates, setLoadStates] = useState<Record<string, WhatsappLoadStatus>>({});
+  const [profileUsage, setProfileUsage] = useState<Record<string, number>>({});
   const [stageBounds, setStageBounds] = useState<StageBounds | null>(null);
   const [dialog, setDialog] = useState<DialogState>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -173,6 +178,17 @@ export default function App() {
     setToast(message);
     if (toastTimer.current) clearTimeout(toastTimer.current);
     toastTimer.current = setTimeout(() => setToast(null), 2600);
+  }, []);
+
+  const refreshProfileUsage = useCallback(async () => {
+    try {
+      const usage = await fetchProfileUsage();
+      setProfileUsage(
+        Object.fromEntries(usage.map((item) => [item.id, item.bytes])),
+      );
+    } catch (error) {
+      console.error("Failed to read profile usage", error);
+    }
   }, []);
 
   useEffect(() => {
@@ -219,6 +235,11 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (loading || view !== "overview" || accounts.length === 0) return;
+    void refreshProfileUsage();
+  }, [loading, view, accounts.length, refreshProfileUsage]);
+
+  useEffect(() => {
     let dispose: (() => void) | undefined;
     void listenWhatsappEvents({
       onUnread: (id, unread) => {
@@ -260,9 +281,12 @@ export default function App() {
       setSettings((previous) => ({ ...previous, [key]: value }));
       saveSetting(key, value)
         .then(() => {
-          if (key === "performance.persistentCookies") {
-            // Storage mode requires a fresh web context, so ask the view sync
-            // effect to recreate account webviews with the new mode.
+          if (
+            key === "performance.persistentCookies" ||
+            key === "performance.keepAccountsLoaded"
+          ) {
+            // Both change how account webviews are materialized (fresh web
+            // context vs eviction), so ask the view sync effect to re-evaluate.
             setViewSyncEpoch((value) => value + 1);
           }
           return WHATSAPP_RUNTIME_SETTING_KEYS.has(key)
@@ -360,6 +384,20 @@ export default function App() {
     }
     setDialog(null);
     showToast("Account deleted");
+  }
+
+  async function handleResetProfile(account: Account): Promise<void> {
+    try {
+      await resetAccountProfile(account.id);
+      setDialog(null);
+      showToast(`Local data for ${account.name} cleared`);
+      await refreshProfileUsage();
+      // The next view sync rebuilds a fresh webview for the active account.
+      setViewSyncEpoch((value) => value + 1);
+    } catch (error) {
+      console.error("Failed to reset account profile", error);
+      showToast("Failed to reset account data");
+    }
   }
 
   function handleSelectAccount(id: string) {
@@ -665,9 +703,11 @@ export default function App() {
         {view === "overview" && (
           <OverviewView
             accounts={accounts}
+            profileUsage={profileUsage}
             onOpen={handleSelectAccount}
             onEdit={(account) => setDialog({ type: "edit", account })}
             onDelete={(account) => setDialog({ type: "delete", account })}
+            onResetProfile={(account) => setDialog({ type: "reset", account })}
             onToggleDnd={(account) => void quickUpdate(account, { dnd: !account.dnd })}
             onToggleEnabled={(account) =>
               void quickUpdate(account, { enabled: !account.enabled })
@@ -712,6 +752,14 @@ export default function App() {
           account={dialog.account}
           onClose={() => setDialog(null)}
           onConfirm={() => handleDelete(dialog.account)}
+        />
+      )}
+      {dialog?.type === "reset" && (
+        <ResetProfileDialog
+          account={dialog.account}
+          profileBytes={profileUsage[dialog.account.id] ?? null}
+          onClose={() => setDialog(null)}
+          onConfirm={() => handleResetProfile(dialog.account)}
         />
       )}
       {dialog?.type === "sendToNumber" && (

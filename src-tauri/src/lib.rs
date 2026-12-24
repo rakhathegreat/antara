@@ -16,6 +16,7 @@ use tauri::{
 
 mod db;
 mod diagnostics;
+mod storage;
 mod whatsapp;
 
 pub const SCHEMA_VERSION: i64 = 2;
@@ -292,10 +293,81 @@ fn hide_main_window(app: tauri::AppHandle) {
     }
 }
 
+/// Per-account on-disk profile sizes, keyed by account id, for the storage view.
+#[tauri::command]
+async fn get_profile_usage(
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<storage::ProfileUsage>, String> {
+    let data_dir = state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || storage::usage(&data_dir).profiles)
+        .await
+        .map_err(|err| format!("Failed to read profile usage: {err}"))
+}
+
+/// Reset one account's local data (profile directory, IndexedDB, cookies) so it
+/// can be re-linked. The account row is kept; the webview is rebuilt on the next
+/// sync. Returns bytes reclaimed.
+#[tauri::command]
+async fn reset_account_profile(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    id: String,
+) -> Result<u64, String> {
+    let data_dir = state.data_dir.clone();
+    let freed = tauri::async_runtime::spawn_blocking(move || {
+        whatsapp::reset_profile_data(&app, &data_dir, &id)
+    })
+    .await
+    .map_err(|err| format!("Failed to reset account profile: {err}"))?;
+    Ok(freed)
+}
+
 #[tauri::command]
 fn open_external_url(url: String) -> Result<(), String> {
     let parsed = tauri::Url::parse(&url).map_err(|err| format!("Invalid URL: {err}"))?;
     whatsapp::open_external_https(&parsed)
+}
+
+/// Report on-disk usage of the data directory, profile caches, logs, and any
+/// leftover pre-rename data so Settings can surface it.
+#[tauri::command]
+async fn get_storage_usage(
+    state: tauri::State<'_, AppState>,
+) -> Result<storage::StorageUsage, String> {
+    let data_dir = state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || storage::usage(&data_dir))
+        .await
+        .map_err(|err| format!("Failed to read storage usage: {err}"))
+}
+
+/// Delete leftover pre-rename data. Returns bytes reclaimed.
+#[tauri::command]
+async fn clear_legacy_data(state: tauri::State<'_, AppState>) -> Result<u64, String> {
+    let data_dir = state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || storage::clear_legacy(&data_dir))
+        .await
+        .map_err(|err| format!("Failed to clear legacy data: {err}"))?
+}
+
+/// Remove WebKit asset caches for every profile, then reload the live account
+/// webviews so they rebuild the cache. Session (cookies/IndexedDB) is preserved.
+/// Returns bytes reclaimed.
+#[tauri::command]
+async fn clear_webview_cache(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<u64, String> {
+    let data_dir = state.data_dir.clone();
+    let freed =
+        tauri::async_runtime::spawn_blocking(move || storage::clear_webview_cache(&data_dir))
+            .await
+            .map_err(|err| format!("Failed to clear webview cache: {err}"))??;
+    for (label, wv) in app.webviews() {
+        if label.starts_with("wa-") {
+            let _ = wv.reload();
+        }
+    }
+    Ok(freed)
 }
 
 fn init_db(data_dir: &Path) -> Result<Connection, db::DbError> {
@@ -535,6 +607,11 @@ pub fn run() {
             set_setting,
             hide_main_window,
             open_external_url,
+            get_storage_usage,
+            clear_legacy_data,
+            clear_webview_cache,
+            get_profile_usage,
+            reset_account_profile,
             whatsapp::sync_whatsapp_views,
             whatsapp::reload_whatsapp_account,
             whatsapp::open_whatsapp_chat,

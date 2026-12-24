@@ -299,6 +299,51 @@ export async function hideToTray(): Promise<void> {
   await invoke("hide_main_window");
 }
 
+export type ProfileUsage = { id: string; bytes: number };
+
+export type StorageUsage = {
+  dataDir: string;
+  totalBytes: number;
+  cacheBytes: number;
+  logBytes: number;
+  legacyBytes: number;
+  profiles: ProfileUsage[];
+};
+
+export async function fetchStorageUsage(): Promise<StorageUsage> {
+  if (!TAURI_RUNTIME) {
+    return {
+      dataDir: "Browser preview mode (localStorage)",
+      totalBytes: 0,
+      cacheBytes: 0,
+      logBytes: 0,
+      legacyBytes: 0,
+      profiles: [],
+    };
+  }
+  return invoke<StorageUsage>("get_storage_usage");
+}
+
+export async function clearLegacyData(): Promise<number> {
+  if (!TAURI_RUNTIME) return 0;
+  return invoke<number>("clear_legacy_data");
+}
+
+export async function clearWebviewCache(): Promise<number> {
+  if (!TAURI_RUNTIME) return 0;
+  return invoke<number>("clear_webview_cache");
+}
+
+export async function fetchProfileUsage(): Promise<ProfileUsage[]> {
+  if (!TAURI_RUNTIME) return [];
+  return invoke<ProfileUsage[]>("get_profile_usage");
+}
+
+export async function resetAccountProfile(id: string): Promise<number> {
+  if (!TAURI_RUNTIME) return 0;
+  return invoke<number>("reset_account_profile", { id });
+}
+
 export async function openExternalUrl(url: string): Promise<void> {
   const parsed = new URL(url);
   if (parsed.protocol !== "https:") {

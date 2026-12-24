@@ -4,6 +4,7 @@ import {
   BellOff,
   Pencil,
   Plus,
+  RotateCcw,
   Trash2,
 } from "lucide-react";
 import type { Account } from "../types";
@@ -14,19 +15,31 @@ import { Button } from "../components/primitives/button";
 
 type OverviewViewProps = {
   accounts: Account[];
+  profileUsage?: Record<string, number>;
   onOpen: (id: string) => void;
   onEdit: (account: Account) => void;
   onDelete: (account: Account) => void;
+  onResetProfile?: (account: Account) => void;
   onToggleDnd: (account: Account) => void;
   onToggleEnabled: (account: Account) => void;
   onAdd: () => void;
 };
 
+function formatProfileBytes(bytes: number | undefined): string | null {
+  if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return null;
+  const units = ["B", "KB", "MB", "GB"];
+  const exponent = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)));
+  const value = bytes / 1024 ** exponent;
+  return `${value >= 10 || exponent === 0 ? Math.round(value) : value.toFixed(1)} ${units[exponent]}`;
+}
+
 export function OverviewView({
   accounts,
+  profileUsage,
   onOpen,
   onEdit,
   onDelete,
+  onResetProfile,
   onToggleDnd,
   onToggleEnabled,
   onAdd,
@@ -97,6 +110,7 @@ export function OverviewView({
               : account.dnd
                 ? `Do Not Disturb${shortcut ? ` · ${shortcut}` : ""}`
                 : `Active${shortcut ? ` · ${shortcut}` : ""}`;
+            const profileSize = formatProfileBytes(profileUsage?.[account.id]);
 
             return (
               <article
@@ -140,6 +154,7 @@ export function OverviewView({
                   </div>
 
                   <div className="flex items-center gap-2 flex-none">
+                    {profileSize && <Pill tone="default">{profileSize}</Pill>}
                     {account.enabled &&
                       !account.dnd &&
                       account.unread &&
@@ -196,6 +211,15 @@ export function OverviewView({
                     >
                       <Pencil size={15} aria-hidden="true" />
                     </IconButton>
+                    {onResetProfile && (
+                      <IconButton
+                        label={`Reset local data for ${account.name}`}
+                        size="sm"
+                        onClick={() => onResetProfile(account)}
+                      >
+                        <RotateCcw size={15} aria-hidden="true" />
+                      </IconButton>
+                    )}
                     <IconButton
                       label={`Delete ${account.name}`}
                       size="sm"

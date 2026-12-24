@@ -15,6 +15,12 @@ import {
 import type { Account, AppInfo, SettingsMap } from "../types";
 import { DEFAULT_SETTINGS, SHORTCUTS } from "../lib/presets";
 import {
+  clearLegacyData,
+  clearWebviewCache,
+  fetchStorageUsage,
+} from "../lib/api";
+import type { StorageUsage } from "../lib/api";
+import {
   NOTIFICATION_SOUND_OPTIONS,
   isNotificationSoundId,
   playNotificationSound,
@@ -225,6 +231,18 @@ const DICT_OPTIONS: SelectOption[] = [
 const PANEL_NOTE =
   "flex items-start gap-2 mt-4 mx-0 mb-0 px-3.5 py-3 rounded-wash bg-bone text-[13px] leading-[1.5] text-ink [&_svg]:flex-none [&_svg]:mt-0.5";
 
+/** Format a byte count into a compact, human-readable string. */
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  const exponent = Math.min(
+    units.length - 1,
+    Math.floor(Math.log(bytes) / Math.log(1024)),
+  );
+  const value = bytes / 1024 ** exponent;
+  return `${value >= 10 || exponent === 0 ? Math.round(value) : value.toFixed(1)} ${units[exponent]}`;
+}
+
 export function SettingsView({
   settings,
   accounts,
@@ -235,6 +253,42 @@ export function SettingsView({
 }: SettingsViewProps) {
   const [section, setSection] = useState<SectionId>("appearance");
   const [codeTab, setCodeTab] = useState<"css" | "js">("css");
+  const [storage, setStorage] = useState<StorageUsage | null>(null);
+  const [storageBusy, setStorageBusy] = useState<"cache" | "legacy" | null>(null);
+
+  useEffect(() => {
+    if (section !== "about") return;
+    let active = true;
+    fetchStorageUsage()
+      .then((usage) => {
+        if (active) setStorage(usage);
+      })
+      .catch(() => {
+        if (active) setStorage(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [section]);
+
+  async function handleClear(
+    kind: "cache" | "legacy",
+    action: () => Promise<number>,
+    doneMessage: string,
+  ): Promise<void> {
+    setStorageBusy(kind);
+    try {
+      await action();
+      onNotify(doneMessage);
+      const usage = await fetchStorageUsage();
+      setStorage(usage);
+    } catch (error) {
+      console.error("Storage cleanup failed", error);
+      onNotify("Could not clear storage");
+    } finally {
+      setStorageBusy(null);
+    }
+  }
 
   const raw = (key: string): unknown =>
     key in settings ? settings[key] : DEFAULT_SETTINGS[key];
@@ -584,6 +638,16 @@ export function SettingsView({
                 onChange={(value) => onChange("performance.persistentCookies", value)}
               />
             </SettingRow>
+            <SettingRow
+              title="Keep inactive accounts loaded"
+              description="Fast account switching and background message alerts. Turning this off unloads hidden accounts to save RAM (~0.6–1 GB each) and reloads them from their saved session on switch."
+            >
+              <Toggle
+                label="Keep inactive accounts loaded"
+                checked={bool("performance.keepAccountsLoaded")}
+                onChange={(value) => onChange("performance.keepAccountsLoaded", value)}
+              />
+            </SettingRow>
           </>
         );
 
@@ -829,6 +893,57 @@ export function SettingsView({
                   {appInfo?.dataDir ?? "-"}
                 </span>
               </SettingRow>
+              <SettingRow title="Disk usage">
+                <span className="text-[13px] leading-normal text-ink text-right max-900:text-left">
+                  {storage ? formatBytes(storage.totalBytes) : "—"}
+                </span>
+              </SettingRow>
+            </div>
+
+            <div className="flex items-center justify-between flex-wrap gap-3 mt-5 pt-4 border-t border-hairline">
+              <div className="min-w-0">
+                <p className="m-0 text-sm leading-[1.4] font-normal text-ink">
+                  Reclaim disk space
+                </p>
+                <p className="mt-1 mb-0 max-w-[52ch] text-[13px] leading-normal text-ash">
+                  WebView cache holds re-downloadable assets. Clearing it reloads open
+                  accounts but keeps everyone signed in.
+                </p>
+              </div>
+              <div className="flex items-center gap-2 flex-wrap max-900:w-full">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={storageBusy !== null}
+                  onClick={() =>
+                    void handleClear(
+                      "cache",
+                      clearWebviewCache,
+                      "WebView cache cleared",
+                    )
+                  }
+                >
+                  {storageBusy === "cache" ? "Clearing…" : "Clear cache"}
+                </Button>
+                {storage && storage.legacyBytes > 0 && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={storageBusy !== null}
+                    onClick={() =>
+                      void handleClear(
+                        "legacy",
+                        clearLegacyData,
+                        "Old app data removed",
+                      )
+                    }
+                  >
+                    {storageBusy === "legacy"
+                      ? "Removing…"
+                      : `Remove old data (${formatBytes(storage.legacyBytes)})`}
+                  </Button>
+                )}
+              </div>
             </div>
             <p className={PANEL_NOTE}>
               <Info size={16} aria-hidden="true" />

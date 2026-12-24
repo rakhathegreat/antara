@@ -28,6 +28,7 @@ export const DEFAULT_SETTINGS: SettingsMap = {
   "performance.hardwareAcceleration": true,
   "performance.cacheModel": "browser",
   "performance.persistentCookies": true,
+  "performance.keepAccountsLoaded": true,
   "privacy.proxyEnabled": false,
   "privacy.proxyProtocol": "socks5",
   "privacy.proxyHost": "127.0.0.1",

@@ -2,6 +2,18 @@
 
 Semua perubahan penting pada Antara dicatat di file ini. Format mengikuti [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) dan versi mengikuti [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Ditambahkan
+
+- Setelan **"Keep inactive accounts loaded"** (`performance.keepAccountsLoaded`, default aktif). Saat dimatikan, akun yang tidak sedang dilihat di-unload (web process dimatikan) setelah pindah akun, sehingga RAM ~0,6–1 GB per akun dikembalikan ke OS; akun dibangun ulang dari profil persisten saat dipilih lagi. Menonaktifkan ini juga mematikan notifikasi latar untuk akun yang tidak aktif.
+- Settings → About: laporan **pemakaian disk** dan aksi **"Clear cache"** (hapus `WebKitCache`/`CacheStorage` per profil lalu reload akun; sesi tetap login) serta tombol **"Remove old data"** untuk membuang direktori sisa build lama `com.ditto.app`.
+- Overview: setiap kartu akun menampilkan **ukuran profil di disk** dan tombol **"Reset local data"** (ikon rotasi). Reset menutup webview akun lalu menghapus profilnya (IndexedDB 630 MB, cache, cookies) sehingga akun kembali ~0 byte dan perlu scan QR ulang; baris akun tetap ada. Ini satu-satunya cara aman memperkecil store IndexedDB WhatsApp yang membengkak.
+
+### Diubah
+
+- Default `performance.cacheModel` sudah `"browser"` (bukan `"document"`) agar aset WhatsApp Web tidak terus diunduh ulang; `"Documents only"` tetap tersedia untuk menghemat disk.
+
 ## [0.2.0-beta.1] - 2026-12-24
 
 ### Diubah
