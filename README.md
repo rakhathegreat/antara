@@ -13,11 +13,12 @@ Fondasi dan fitur inti sudah berjalan:
 - Tauri 2 + React 19 + TypeScript + Vite, dengan SQLite (`accounts.db`) untuk akun dan setelan
 - Multi-akun dengan child webview dan profil terisolasi per akun
 - Sidebar akun, onboarding, CRUD akun, tray, close-to-tray, dan unread badge
+- Single-instance: peluncuran kedua memfokuskan window yang sudah berjalan tanpa membuka `accounts.db` atau profil webview kedua
 - Notifikasi native, DND per akun, penyamaran nama, serta nada notifikasi per akun
 - Unduhan, proxy per akun, zoom, tema WhatsApp, custom CSS/JS, shortcut, dan kunci sesi
 - Identitas browser serta jalur OS-specific (tautan eksternal, direktori unduhan, izin media) yang mengikuti Linux, Windows, atau macOS
 
-Tahap saat ini berada di transisi dari Fase 2 (fitur penuh) menuju Fase 3–4 PRD. Pekerjaan utama yang tersisa adalah hardening dan packaging: audit setelan yang belum berefek, CSP dan validasi URL, single-instance, shutdown bersih, paket rilis, CI, serta pengujian manual di sesi grafis nyata (lihat `TASK.md`).
+Tahap saat ini berada di transisi dari Fase 2 (fitur penuh) menuju Fase 3–4 PRD. Pekerjaan utama yang tersisa adalah hardening dan packaging: CSP dan validasi URL, shutdown bersih, paket rilis, CI, serta pengujian manual di sesi grafis nyata (lihat `TASK.md`).
 
 ## Prasyarat
 

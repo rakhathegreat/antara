@@ -18,8 +18,8 @@ Status saat ini: **alpha / closed beta** — belum layak rilis publik stabil.
 - [x] Implementasikan update checker (UPD-01/UPD-02).
 
 ### Stabilitas
-- [ ] Tambahkan `tauri-plugin-single-instance`; instance kedua fokus ke window yang sudah berjalan.
-- [ ] Uji menjalankan aplikasi dua kali: tidak boleh membuka `accounts.db`/profil webview yang sama.
+- [x] Tambahkan `tauri-plugin-single-instance`; instance kedua fokus ke window yang sudah berjalan.
+- [x] Uji menjalankan aplikasi dua kali: tidak boleh membuka `accounts.db`/profil webview yang sama.
 
 ### Packaging & rilis
 - [ ] Build dan uji paket `.deb`, `.rpm`, `.AppImage` di sistem bersih.

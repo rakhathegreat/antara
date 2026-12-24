@@ -251,6 +251,17 @@ pub fn run() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
     tauri::Builder::default()
+        // Must be the first plugin: a second launch forwards its arguments
+        // to the running instance and exits before setup can open the same
+        // accounts.db or per-account webview profiles.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            log::info!("second instance request received; focusing main window");
+            if let Some(window) = app.get_window("main") {
+                let _ = window.show();
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }))
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
             let conn = init_db(&data_dir).map_err(|err| {
